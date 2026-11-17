@@ -10,7 +10,7 @@
 
 const std = @import("std");
 const net = @import("net.zig");
-const e1000 = @import("../drivers/net/e1000.zig");
+const nic = @import("../drivers/net/nic.zig");
 const console = @import("../console.zig");
 const tsc = @import("../arch/arch.zig").tsc;
 
@@ -58,7 +58,7 @@ fn buildBase(buf: []u8, msg_type: u8) usize {
     // Broadcast flag: we cannot receive unicast without an address.
     buf[10] = 0x80;
 
-    const mac = e1000.macAddress();
+    const mac = nic.macAddress();
     @memcpy(buf[28..34], &mac);
 
     @memcpy(buf[BOOTP_LEN .. BOOTP_LEN + 4], &MAGIC);

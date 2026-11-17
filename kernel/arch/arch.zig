@@ -46,6 +46,16 @@ pub const mmu = if (is_x86) @import("x86_64/mmu.zig") else @import("aarch64/mmu.
 pub const boot = if (is_x86) @import("../boot/limine_req.zig") else @import("aarch64/bootinfo.zig");
 pub const serial = if (is_x86) @import("../drivers/char/serial.zig") else @import("aarch64/serial.zig");
 pub const entropy = if (is_x86) @import("x86_64/entropy.zig") else @import("aarch64/entropy.zig");
+/// Screens a program must tell what changed (the Arm virtual GPU); a PC
+/// framebuffer shows every write by itself.
+pub const display = if (is_arm) @import("aarch64/display.zig") else struct {
+    pub fn needsFlush() bool {
+        return false;
+    }
+    pub fn flushRect(_: u32, _: u32, _: u32, _: u32) bool {
+        return true;
+    }
+};
 pub const rtc = if (is_x86) @import("../time/rtc.zig") else @import("aarch64/rtc.zig");
 /// x86 keeps its signal frame code in sched/signal.zig, where it was written.
 pub const signal = if (is_arm) @import("aarch64/signal_frame.zig") else struct {};

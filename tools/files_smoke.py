@@ -9,13 +9,14 @@ import shutil
 import subprocess
 import tempfile
 import time
-from desktop_smoke import Guest, ROOT
+from desktop_smoke import Guest, ROOT, system_image
 
 
 def fixture_disk():
     work = pathlib.Path(tempfile.mkdtemp(prefix="orange-files-fixture-"))
     root = work / "rootfs"
-    shutil.copytree(ROOT / "build/rootfs", root)
+    source_root, source_disk, fs_mib = system_image()
+    shutil.copytree(source_root, root)
     fixture = root / "etc" / "files-test"
     fixture.mkdir()
     for i in range(40):
@@ -25,9 +26,9 @@ def fixture_disk():
     (fixture / "binary.bin").write_bytes(bytes(range(256)))
     fs = work / "citrus.img"
     disk = work / "disk.img"
-    # The desktop profile's filesystem size (scripts/mkdisk.sh FS_MIB).
-    subprocess.run(["python3", str(ROOT / "tools/mkcitrusfs/mkcitrusfs.py"), str(fs), str(root), "96"], check=True)
-    shutil.copyfile(ROOT / "build/disk.img", disk)
+    # The image's own filesystem size (FS_MIB in its mkdisk script).
+    subprocess.run(["python3", str(ROOT / "tools/mkcitrusfs/mkcitrusfs.py"), str(fs), str(root), str(fs_mib)], check=True)
+    shutil.copyfile(source_disk, disk)
     with disk.open("r+b") as dst, fs.open("rb") as src:
         dst.seek(22528 * 512)
         shutil.copyfileobj(src, dst)

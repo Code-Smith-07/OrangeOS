@@ -22,7 +22,7 @@
 //! report NoRoute (TCP simply retransmits).
 
 const std = @import("std");
-const e1000 = @import("../drivers/net/e1000.zig");
+const nic = @import("../drivers/net/nic.zig");
 const console = @import("../console.zig");
 const tsc = @import("../arch/arch.zig").tsc;
 const spinlock = @import("../sync/spinlock.zig");
@@ -52,7 +52,7 @@ pub const Error = error{
     Timeout,
     TooLarge,
     NoRoute,
-} || e1000.Error;
+} || nic.Error;
 
 pub const MacAddr = [6]u8;
 pub const Ipv4Addr = [4]u8;
@@ -87,7 +87,7 @@ inline fn putBe16(buf: []u8, off: usize, v: u16) void {
 // ── Ethernet ────────────────────────────────────────────────────────────────
 
 fn writeEthHeader(buf: []u8, dst: MacAddr, ethertype: u16) void {
-    const src = e1000.macAddress();
+    const src = nic.macAddress();
     @memcpy(buf[0..6], &dst);
     @memcpy(buf[6..12], &src);
     putBe16(buf, 12, ethertype);
@@ -139,13 +139,13 @@ fn sendArpRequest(target: Ipv4Addr) Error!void {
     frame[19] = 4; // protocol address length
     putBe16(&frame, 20, ARP_REQUEST);
 
-    const src = e1000.macAddress();
+    const src = nic.macAddress();
     @memcpy(frame[22..28], &src);
     @memcpy(frame[28..32], &local_ip);
     // Target hardware address stays zero — that is what we are asking for.
     @memcpy(frame[38..42], &target);
 
-    try e1000.send(&frame);
+    try nic.send(&frame);
 }
 
 fn handleArp(frame: []const u8) void {
@@ -177,13 +177,13 @@ fn handleArp(frame: []const u8) void {
     reply[19] = 4;
     putBe16(&reply, 20, ARP_REPLY);
 
-    const src = e1000.macAddress();
+    const src = nic.macAddress();
     @memcpy(reply[22..28], &src);
     @memcpy(reply[28..32], &local_ip);
     @memcpy(reply[32..38], &sender_mac);
     @memcpy(reply[38..42], &sender_ip);
 
-    e1000.send(&reply) catch {};
+    nic.send(&reply) catch {};
 }
 
 /// Resolve an address, re-sending requests until an answer arrives. Called
@@ -304,7 +304,7 @@ fn handleIcmp(ip_payload: []const u8, src_ip: Ipv4Addr) void {
             putBe16(&payload, 2, sum);
 
             const total = buildIpv4(&frame, dst_mac, src_ip, PROTO_ICMP, payload[0..len]);
-            e1000.send(frame[0..total]) catch {};
+            nic.send(frame[0..total]) catch {};
         },
         else => {},
     }
@@ -480,7 +480,7 @@ pub fn sendTo(index: usize, dst_ip: Ipv4Addr, dst_port: u16, payload: []const u8
 
     var frame: [1518]u8 = undefined;
     const n = buildIpv4(&frame, dst_mac, dst_ip, PROTO_UDP, udp[0..total_udp]);
-    try e1000.send(frame[0..n]);
+    try nic.send(frame[0..n]);
 }
 
 /// Whether an original-interface UDP slot holds `port`. Caller holds the
@@ -508,7 +508,7 @@ pub fn sendUdpLocked(src_port: u16, dst_ip: Ipv4Addr, dst_port: u16, payload: []
     if (std.mem.eql(u8, &dst_ip, &BROADCAST_IP)) {
         var frame: [1600]u8 = undefined;
         const n = buildIpv4(&frame, BROADCAST, dst_ip, PROTO_UDP, udp[0..total]);
-        return e1000.send(frame[0..n]);
+        return nic.send(frame[0..n]);
     }
     return sendRawLocked(dst_ip, PROTO_UDP, udp[0..total]);
 }
@@ -578,7 +578,7 @@ pub fn sendRawLocked(dst_ip: Ipv4Addr, proto: u8, payload: []const u8) Error!voi
 
     var frame: [1600]u8 = undefined;
     const n = buildIpv4(&frame, dst_mac, dst_ip, proto, payload);
-    try e1000.send(frame[0..n]);
+    try nic.send(frame[0..n]);
 }
 
 /// Packets waiting for their next hop's hardware address. A few are enough:
@@ -613,7 +613,7 @@ fn flushPending(ip: Ipv4Addr, mac: MacAddr) void {
         p.used = false;
         var frame: [1600]u8 = undefined;
         const n = buildIpv4(&frame, mac, p.dst, p.proto, p.payload[0..p.len]);
-        e1000.send(frame[0..n]) catch {};
+        nic.send(frame[0..n]) catch {};
     }
 }
 
@@ -664,7 +664,7 @@ pub fn poll() void {
 }
 
 pub fn pollLocked() void {
-    while (e1000.receive(&rx_buf)) |len| {
+    while (nic.receive(&rx_buf)) |len| {
         if (len < ETH_HEADER_LEN) continue;
         const frame = rx_buf[0..len];
         switch (be16(frame, 12)) {
@@ -677,7 +677,7 @@ pub fn pollLocked() void {
 
 // ── Network thread ──────────────────────────────────────────────────────────
 //
-// The card is polled, not interrupt-driven (e1000.zig). This thread drains
+// The card is polled, not interrupt-driven (drivers/net/nic.zig). This thread drains
 // it and runs TCP's timers, so connections progress and sockets become
 // readable while no program is inside a network call. It polls every
 // millisecond while any connection is active and every 20 ms otherwise
@@ -706,12 +706,12 @@ pub fn startService() void {
 }
 
 pub fn init() !void {
-    const found = try e1000.init();
+    const found = try nic.init();
     if (!found) {
         console.info("networking: no supported card", .{});
         return;
     }
-    e1000.report();
+    nic.report();
 
     // Ask the network what our address should be rather than asserting one.
     const dhcp = @import("dhcp.zig");
@@ -729,7 +729,7 @@ pub fn init() !void {
 }
 
 pub fn isUp() bool {
-    return e1000.isPresent();
+    return nic.isPresent();
 }
 
 pub fn gateway() Ipv4Addr {

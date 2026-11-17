@@ -78,6 +78,7 @@ pub const NR = struct {
     pub const uptime: u64 = 60;
     pub const input_bind: u64 = 73;
     pub const input_wait: u64 = 74;
+    pub const fb_flush: u64 = 75;
 };
 
 pub const STDIN: u64 = 0;
@@ -598,6 +599,12 @@ pub fn fbAcquire() Error!FbInfo {
     const r = syscall1(NR.fb_acquire, @intFromPtr(&info));
     if (r < 0) return errno(r);
     return info;
+}
+
+/// Show what was drawn in a rectangle of screen pixels. Needed when
+/// FbInfo.reserved has bit 0 set (a virtual GPU); a no-op otherwise.
+pub fn fbFlush(x: u32, y: u32, w: u32, h: u32) void {
+    _ = syscall4(NR.fb_flush, x, y, w, h);
 }
 
 /// Map the framebuffer. Requires fbAcquire first.

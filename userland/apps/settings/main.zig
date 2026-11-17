@@ -294,7 +294,7 @@ fn build() void {
         .about => {
             add(.{ .label = "Orange OS", .value = "Version 0.1.0 (Daybreak)" });
             add(.{ .label = "Kernel", .value = "Zest, with CitrusFS" });
-            add(.{ .label = "Processor type", .value = "Intel 64-bit (x86-64)" });
+            add(.{ .label = "Processor type", .value = if (pulp.is_arm) "Arm 64-bit (arm64)" else "Intel 64-bit (x86-64)" });
             if (have_prefs) add(.{ .label = "Display", .value = text("{d} x {d}", .{ prefs.screen_width * prefs.scale, prefs.screen_height * prefs.scale }) });
             endCard();
             add(.{ .label = "Official Vishwateja", .value = "" });

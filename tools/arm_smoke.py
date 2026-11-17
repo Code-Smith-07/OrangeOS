@@ -1,22 +1,26 @@
 #!/usr/bin/env python3
-"""Orange OS on Arm64 (docs/design/015, stages A0 to A2).
+"""Orange OS on Arm64 (docs/design/015, stages A0 to A4).
 
 Builds what it needs itself (zig build arm, scripts/mkdisk-arm.sh), boots it
 on QEMU's Arm "virt" machine and checks:
 
   1. The system: the kernel boots on several machine shapes (4 and 1
      processors, started at hypervisor level as real hardware does, and 8
-     processors where the host can run Arm natively), mounts its disk,
-     starts init and the shell; the virtual GPU shows the boot picture
-     (checked in a screenshot); commands typed on the serial console run
-     programs from the disk, Zig and C alike.
+     processors where the host can run Arm natively), finds its virtio
+     disk, network card, keyboard and mouse, mounts the disk, starts init,
+     the desktop and the shell; the desktop is on screen (checked in a
+     screenshot); commands typed on the serial console run programs from
+     the disk, Zig and C alike, and reach the network.
   2. The runtime checks: an image built with -Druntime-test runs the
      kernel's own memory and scheduler tests, then init runs every program
      check (faults, threads, vector registers, signals, musl, ...). Run
      natively and emulated, and the times compared: that ratio is the
      reason for the port.
 
-Leaves the ordinary (shell) image built, so scripts/run-arm.sh works after.
+Leaves the ordinary image built, so scripts/run-arm.sh works after. The
+desktop itself is tested by the PC's own suites, run on Arm:
+ORANGE_ARCH=arm64 python3 tools/desktop_smoke.py (and files_smoke, ...),
+after zig build arm -Ddesktop-profile and scripts/mkdisk-arm.sh.
 """
 import os
 import pathlib
@@ -32,9 +36,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KERNEL = ROOT / "zig-out/bin/kernel-arm64.elf"
 DISK = ROOT / "build/arm64-disk.img"
-DISK_ADDR = 0x48000000
 CANVAS = (0x14, 0x16, 0x1C)
-ORANGE = (0xFF, 0x8A, 0x1F)
 
 
 def native_accel():
@@ -64,8 +66,10 @@ class Machine:
             "qemu-system-aarch64", "-M", machine, "-accel", accel, "-cpu", "max" if accel == "tcg" else "host",
             "-smp", str(cpus), "-m", str(memory), "-display", "none",
             "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-gpu-device",
-            "-device", f"loader,file={DISK},addr={DISK_ADDR:#x},force-raw=on",
-            "-append", f"ramdisk={DISK_ADDR:#x},{DISK.stat().st_size}",
+            "-drive", f"id=disk0,file={DISK},format=raw,if=none,snapshot=on",
+            "-device", "virtio-blk-device,drive=disk0",
+            "-netdev", "user,id=n0", "-device", "virtio-net-device,netdev=n0",
+            "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
             "-serial", "stdio", "-monitor", f"unix:{self.monitor_path},server,nowait",
             "-kernel", str(KERNEL),
         ], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -126,10 +130,14 @@ def system_checks(name, accel, cpus=4, memory=1024, machine="virt,gic-version=3"
         check(f"{name}: the device tree gives {memory} MB and {cpus} processors",
               f"{memory} MB of memory, {cpus} processors" in m.text, tail)
         check(f"{name}: all {cpus} processors start", f"SMP: {cpus} of {cpus} processors online" in m.text, tail)
-        check(f"{name}: the disk is mounted from memory", "mounted CitrusFS on ram0p2" in m.text, tail)
-        check(f"{name}: init starts the shell", "Seed" in m.text and "juice started" in m.text, tail)
+        check(f"{name}: the virtio disk is mounted", "mounted CitrusFS on vd0p2" in m.text, tail)
+        check(f"{name}: the keyboard and mouse are found", m.text.count("virtio-input device found") == 2, tail)
+        check(f"{name}: the network card gets an address", "dhcp: leased 10.0.2.15" in m.text, tail)
+        check(f"{name}: init starts the desktop and the shell", "peel started" in m.text and "juice started" in m.text, tail)
         if not commands:
             return
+        m.until(lambda t: "peel: window" in t, 60)
+        time.sleep(2)
         shot = m.screenshot()
         check(f"{name}: a screenshot could be taken", shot is not None)
         data = shot.read_bytes()
@@ -139,8 +147,10 @@ def system_checks(name, accel, cpus=4, memory=1024, machine="virt,gic-version=3"
         def at(x, y):
             i = (y * width + x) * 3
             return tuple(pixels[i:i + 3])
-        check(f"{name}: the screen is 1280x800 with the dark canvas", (width, height) == (1280, 800) and at(8, 8) == CANVAS, f"{width}x{height} {at(8, 8)}")
-        check(f"{name}: the orange is drawn", at(660, 350) == ORANGE, str(at(660, 350)))
+        check(f"{name}: the screen is 2560x1600", (width, height) == (2560, 1600), f"{width}x{height}")
+        # The menu bar: light glass across the top, not the boot canvas.
+        bar = [at(x, 20) for x in range(400, 2400, 200)]
+        check(f"{name}: the desktop's menu bar is drawn", all(min(p) > 150 for p in bar), str(bar))
         out = m.type("uname", PROMPT)
         check(f"{name}: uname reports arm64", "Orange OS 0.1.0 Zest arm64" in out, out)
         out = m.type("echo typed on the serial console", PROMPT)
@@ -152,6 +162,8 @@ def system_checks(name, accel, cpus=4, memory=1024, machine="virt,gic-version=3"
         check(f"{name}: a threaded Zig program runs across processors", "thread-probe: PASS" in out, out)
         out = m.type("signal-probe", PROMPT, 60)
         check(f"{name}: a C program on musl handles signals", "signal-probe: PASS" in out, out)
+        out = m.type("ping", PROMPT, 30)
+        check(f"{name}: the network answers (ping the gateway)", "4 sent, 4 received" in out, out)
     finally:
         m.close()
 

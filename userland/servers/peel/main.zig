@@ -1141,7 +1141,19 @@ fn present(area: Rect) void {
         const width: usize = @intCast(clip.w * screen.scale);
         @memcpy(front.pixels[dst_row + x ..][0..width], screen.pixels[src_row + x ..][0..width]);
     }
+    flushFront(clip);
 }
+
+/// Tell a virtual GPU that an area of the visible framebuffer changed.
+fn flushFront(area: Rect) void {
+    if (!screen_needs_flush) return;
+    const clip = Rect.intersect(area, .{ .x = 0, .y = 0, .w = screen.width, .h = screen.height });
+    if (clip.isEmpty()) return;
+    pulp.fbFlush(@intCast(clip.x * screen.scale), @intCast(clip.y * screen.scale), @intCast(clip.w * screen.scale), @intCast(clip.h * screen.scale));
+}
+
+/// A virtual GPU shows only what it is told changed (FbInfo bit 0).
+var screen_needs_flush = false;
 
 // ── Input ───────────────────────────────────────────────────────────────────
 
@@ -1323,7 +1335,7 @@ fn logFrame(idx: usize, what: []const u8) void {
     const w = &windows[idx];
     const c = w.contentRect();
     pulp.print("peel: frame {d} {s} {d},{d} {d}x{d} content {d},{d} {d}x{d}{s}\n", .{
-        w.id,  what, w.rect.x, w.rect.y, w.rect.w, w.rect.h, c.x, c.y, c.w, c.h,
+        w.id,                                  what, w.rect.x, w.rect.y, w.rect.w, w.rect.h, c.x, c.y, c.w, c.h,
         if (w.resizable) " resizable" else "",
     });
 }
@@ -2366,6 +2378,7 @@ export fn _start() callconv(.c) noreturn {
         pulp.puts("peel: cannot acquire the framebuffer\n");
         pulp.exit(1);
     };
+    screen_needs_flush = info.reserved & 1 != 0;
 
     const framebuffer_pixels = pulp.fbMap() catch {
         pulp.puts("peel: cannot map the framebuffer\n");
@@ -2462,6 +2475,7 @@ export fn _start() callconv(.c) noreturn {
     composite(full);
     present(full);
     drawCursor(&front, cursor_x, cursor_y);
+    flushFront(cursorRect(cursor_x, cursor_y));
     presented_cursor_x = cursor_x;
     presented_cursor_y = cursor_y;
     clearDamage();
@@ -2523,6 +2537,7 @@ export fn _start() callconv(.c) noreturn {
             present(cursorRect(presented_cursor_x, presented_cursor_y));
             present(cursorRect(cursor_x, cursor_y));
             drawCursor(&front, cursor_x, cursor_y);
+            flushFront(cursorRect(cursor_x, cursor_y));
             presented_cursor_x = cursor_x;
             presented_cursor_y = cursor_y;
             if (pulp.desktop_profile) pulp.print("perf: pointer {d},{d}\n", .{ cursor_x, cursor_y });
@@ -2637,6 +2652,7 @@ export fn _start() callconv(.c) noreturn {
             present(cursorRect(presented_cursor_x, presented_cursor_y));
             present(cursorRect(cursor_x, cursor_y));
             drawCursor(&front, cursor_x, cursor_y);
+            flushFront(cursorRect(cursor_x, cursor_y));
             presented_cursor_x = cursor_x;
             presented_cursor_y = cursor_y;
             cursor_dirty = false;

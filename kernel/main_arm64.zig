@@ -27,6 +27,11 @@ const sched_test = @import("sched/test.zig");
 const process = @import("sched/process.zig");
 const block = @import("drivers/block/block.zig");
 const ramdisk = @import("drivers/block/ramdisk.zig");
+const virtio = @import("drivers/virtio/mmio.zig");
+const virtio_blk = @import("drivers/virtio/blk.zig");
+const virtio_net = @import("drivers/virtio/net.zig");
+const virtio_input = @import("drivers/virtio/input.zig");
+const net = @import("net/net.zig");
 const partition = @import("drivers/block/partition.zig");
 const vfs = @import("fs/vfs/vfs.zig");
 const panic_mod = @import("panic.zig");
@@ -99,8 +104,10 @@ export fn kmain(processor: u64, device_tree: u64) callconv(.c) noreturn {
     // ── 5. The screen: the boot picture through the virtual GPU. ─────────
     showSplash();
 
-    // ── 6. The disk. ─────────────────────────────────────────────────────
+    // ── 6. Devices: disk, network, keyboard and mouse (virtio). ──────────
+    scanDevices();
     mountDisk();
+    net.init() catch |e| console.warn("network init failed: {s}", .{@errorName(e)});
 
     // ── 7. Scheduler. From here the kernel runs as threads. ──────────────
     sched.init() catch |e| {
@@ -113,7 +120,9 @@ export fn kmain(processor: u64, device_tree: u64) callconv(.c) noreturn {
     if (build_options.runtime_test) {
         _ = sched.spawn("tlb-probe", tlb_test.run, null, .normal) catch {};
     }
+    net.startService();
     @import("fs/tmpfs/persist.zig").startService();
+    if (virtio_input.present()) _ = sched.spawn("input", inputThread, null, .realtime) catch {};
     _ = sched.spawn("orphan-reaper", sched.orphanReaper, null, .batch) catch |e| {
         console.err("could not spawn orphan reaper: {s}", .{@errorName(e)});
         arch.io.hang();
@@ -140,21 +149,56 @@ fn showSplash() void {
         const address = base + n * 0x200;
         if (!virtio_gpu.probe(address)) continue;
         if (!display.init(address)) break;
-        display.splash("Arm64: shared kernel, programs from disk");
-        if (display.present()) console.print("[ ok ] display: {d}x{d} through virtio-gpu\n", .{ display.WIDTH, display.HEIGHT });
+        display.splash("Arm64: starting the desktop");
+        if (display.present()) {
+            console.print("[ ok ] display: {d}x{d} through virtio-gpu\n", .{ display.WIDTH, display.HEIGHT });
+            // The same report the PC kernel gives for its framebuffer.
+            console.print("[ ok ] framebuffer: {d}x{d}, 32bpp, pitch {d}\n", .{ display.WIDTH, display.HEIGHT, display.WIDTH * 4 });
+        }
         return;
     }
     console.info("no display (start QEMU with -device virtio-gpu-device)", .{});
 }
 
+/// Every virtio slot the device tree lists: start a driver for each device
+/// found (the display is started separately, by showSplash).
+fn scanDevices() void {
+    const base = bootinfo.virtio_base orelse return;
+    var cap: [32]u8 = undefined;
+    for (0..bootinfo.virtio_count) |n| {
+        const dev = virtio.probe(cpu.virt(base + n * 0x200)) orelse continue;
+        switch (dev.id) {
+            virtio.ID_BLOCK => if (virtio_blk.init(dev)) |disk| {
+                console.print("[ ok ] block: {s} - {s} (virtio-blk)\n", .{ disk.nameSlice(), fmt.humanBytes(&cap, disk.byteCapacity()) });
+            },
+            virtio.ID_NET => if (virtio_net.init(dev)) console.ok("virtio-net found", .{}),
+            virtio.ID_INPUT => if (virtio_input.init(dev)) console.ok("virtio-input device found", .{}),
+            else => {},
+        }
+    }
+}
+
+/// Input is polled for now (the devices' interrupts come later): 1000 times
+/// a second, the same as USB input on a PC.
+fn inputThread(_: ?*anyopaque) void {
+    while (true) {
+        virtio_input.poll();
+        sched.sleepMs(1);
+    }
+}
+
 fn mountDisk() void {
-    if (bootinfo.ramdisk.size == 0) {
-        console.warn("no disk: start QEMU with a ramdisk (scripts/run-arm.sh does)", .{});
+    var cap: [32]u8 = undefined;
+    // A real disk (virtio-blk) is preferred; the copy the machine loaded
+    // into memory is the fallback.
+    if (block.list().len == 0 and bootinfo.ramdisk.size != 0) {
+        const disk = ramdisk.init(cpu.virt(bootinfo.ramdisk.base), bootinfo.ramdisk.size) orelse return;
+        console.print("[ ok ] block: {s} - {s} in memory ({d} sectors)\n", .{ disk.nameSlice(), fmt.humanBytes(&cap, disk.byteCapacity()), disk.sectors });
+    }
+    if (block.list().len == 0) {
+        console.warn("no disk: start QEMU with a virtio-blk disk (scripts/run-arm.sh does)", .{});
         return;
     }
-    const disk = ramdisk.init(cpu.virt(bootinfo.ramdisk.base), bootinfo.ramdisk.size) orelse return;
-    var cap: [32]u8 = undefined;
-    console.print("[ ok ] block: {s} - {s} in memory ({d} sectors)\n", .{ disk.nameSlice(), fmt.humanBytes(&cap, disk.byteCapacity()), disk.sectors });
     if (partition.scanAll() == 0) console.info("no GPT partitions found", .{});
     for (block.list()) |*d| {
         if (d.lba_offset == 0) continue; // partitions, not whole disks

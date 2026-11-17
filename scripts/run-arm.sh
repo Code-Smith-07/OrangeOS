@@ -15,12 +15,16 @@ KERNEL=zig-out/bin/kernel-arm64.elf
 DISK="${ORANGE_ARM_DISK:-build/arm64-disk.img}"
 [ -f "$KERNEL" ] || { echo "run-arm: build it first: zig build arm" >&2; exit 1; }
 [ -f "$DISK" ] || { echo "run-arm: make the disk first: scripts/mkdisk-arm.sh" >&2; exit 1; }
-# The disk is loaded into the machine's memory at 1.1 GB (above the kernel
-# and its first allocations) and the kernel is told where with ramdisk=.
-# Writes stay in memory and are gone at power off, until stage A3's disk
-# driver. The kernel keeps a 1 GB machine's top free for itself.
-DISK_ADDR=0x48000000
-DISK_SIZE=$(wc -c < "$DISK" | tr -d ' ')
+# Devices are paravirtual (virtio), as Parallels and VMware use: the disk
+# image itself (writes are kept; ORANGE_ARM_SNAPSHOT=1 discards them), the
+# network (QEMU's user network, like the x86 machine's), a keyboard and a
+# tablet (the pointer follows the Mac's, no grabbing).
+SNAPSHOT=off
+[ "${ORANGE_ARM_SNAPSHOT:-0}" = 1 ] && SNAPSHOT=on
+POINTER="${ORANGE_ARM_POINTER:-virtio-tablet-device}"
+DATA="${ORANGE_ARM_DATA:-build/arm64-data.img}"
+DATA_ARGS=""
+[ -f "$DATA" ] && DATA_ARGS="-drive id=data0,file=$DATA,format=raw,if=none -device virtio-blk-device,drive=data0"
 
 ACCEL="${ORANGE_ARM_ACCEL:-}"
 if [ -z "$ACCEL" ]; then
@@ -34,17 +38,36 @@ if [ -z "$ACCEL" ]; then
 fi
 if [ "$ACCEL" = tcg ]; then CPU=max; else CPU=host; fi
 
+QEMU=qemu-system-aarch64
 DISPLAY_ARG="${ORANGE_ARM_DISPLAY:-}"
 if [ -z "$DISPLAY_ARG" ]; then
-    if [ "$(uname -s)" = Darwin ]; then DISPLAY_ARG=cocoa; else DISPLAY_ARG=gtk; fi
+    if [ "$(uname -s)" = Darwin ]; then
+        # As the x86 preview (scripts/run-desktop.sh): a sharp full-screen
+        # window on a Retina screen, the guest's 2560x1600 picture scaled
+        # smoothly only if it must be. Peel draws the pointer, so the Mac's
+        # is hidden. QEMU runs from a small app bundle that keeps the
+        # entitlement Apple's Hypervisor requires.
+        DISPLAY_ARG=cocoa,show-cursor=off,full-screen=on,zoom-to-fit=on,zoom-interpolation=on
+        PREVIEW="build/OrangeOS Arm Preview.app/Contents/MacOS/orange-qemu"
+        [ -x "$PREVIEW" ] || sh host/macos/bundle-preview.sh arm64 >/dev/null
+        firmware="$(dirname "$(dirname "$(readlink -f "$(command -v qemu-system-aarch64)" 2>/dev/null || command -v qemu-system-aarch64)")")/share/qemu"
+        if [ -x "$PREVIEW" ] && [ -d "$firmware" ]; then
+            QEMU="$PREVIEW"
+            set -- -L "$firmware" "$@"
+        fi
+    else
+        DISPLAY_ARG=gtk
+    fi
 fi
 
 echo "run-arm: $ACCEL, $CPU processor model" >&2
-exec qemu-system-aarch64 \
+exec "$QEMU" \
     -M virt,gic-version=3 -accel "$ACCEL" -cpu "$CPU" \
     -smp "${ORANGE_VM_CPUS:-4}" -m "${ORANGE_VM_MEMORY:-1024}" \
     -global virtio-mmio.force-legacy=false -device virtio-gpu-device \
     -display "$DISPLAY_ARG" -serial stdio \
-    -device loader,file="$DISK",addr=$DISK_ADDR,force-raw=on \
-    -append "ramdisk=$DISK_ADDR,$DISK_SIZE" \
+    -drive id=disk0,file="$DISK",format=raw,if=none,snapshot=$SNAPSHOT \
+    -device virtio-blk-device,drive=disk0 \
+    -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
+    -device virtio-keyboard-device -device "$POINTER" $DATA_ARGS \
     -kernel "$KERNEL" "$@"

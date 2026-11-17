@@ -71,6 +71,11 @@ pub fn init() ?*const Fb {
     return &fb.?;
 }
 
+/// Use a picture a driver set up (the Arm virtual GPU's) as the screen.
+pub fn adopt(f: Fb) void {
+    fb = f;
+}
+
 pub fn get() ?*const Fb {
     if (fb) |*f| return f;
     return null;

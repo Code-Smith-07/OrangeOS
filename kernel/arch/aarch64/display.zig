@@ -1,33 +1,69 @@
-//! The picture on screen during the first Arm stage.
+//! The screen on Arm machines: a 2560x1600 picture in ordinary memory,
+//! shown by the virtual GPU (virtio_gpu.zig). The same size as the PC
+//! desktop's (boot/limine.conf), so Peel draws at 2x on both.
 //!
-//! The kernel draws into its own memory with plain writes, then asks the
-//! virtual GPU (virtio_gpu.zig) to show it. Nothing traps to the host while
-//! drawing, so drawing is as fast as the processor.
+//! The kernel draws the boot picture here; then Peel takes the memory over
+//! (fb_acquire, fb_map) exactly as it takes over the PC's framebuffer. One
+//! difference: a virtual GPU only shows what it is told changed, so after
+//! drawing, Peel calls fb_flush with the rectangle (FbInfo says so).
 
 const font = @import("../../drivers/video/font.zig");
+const framebuffer = @import("../../drivers/video/framebuffer.zig");
+const pmm = @import("../../mm/pmm.zig");
 const gpu = @import("virtio_gpu.zig");
 
-pub const WIDTH = 1280;
-pub const HEIGHT = 800;
+pub const WIDTH = 2560;
+pub const HEIGHT = 1600;
+/// The boot picture is laid out for 1280x800 and drawn at this scale.
+const S = WIDTH / 1280;
 const CANVAS: u32 = 0x14161C;
 
 /// One pixel is 0x00RRGGBB.
-pub var pixels: [WIDTH * HEIGHT]u32 align(4096) = undefined;
+var pixels: [*]u32 = undefined;
+var ready = false;
 
-/// True when a virtual GPU was found and now shows `pixels`.
+/// True when a virtual GPU was found and now shows the picture.
 pub fn init(transport_physical: u64) bool {
-    return gpu.init(transport_physical, @intFromPtr(&pixels), WIDTH, HEIGHT);
+    const bytes = WIDTH * HEIGHT * 4;
+    const order = pmm.orderFor((bytes + 4095) / 4096);
+    const phys = pmm.allocOrderZeroed(order) catch return false;
+    pixels = @ptrFromInt(pmm.physToVirt(phys));
+    if (!gpu.init(transport_physical, @intFromPtr(pixels), WIDTH, HEIGHT)) return false;
+    framebuffer.adopt(.{
+        .base = @ptrCast(pixels),
+        .width = WIDTH,
+        .height = HEIGHT,
+        .pitch = WIDTH * 4,
+        .bpp = 32,
+        .red_shift = 16,
+        .green_shift = 8,
+        .blue_shift = 0,
+    });
+    ready = true;
+    return true;
 }
 
-/// Put what has been drawn on the screen.
 pub fn present() bool {
-    return gpu.present();
+    return gpu.flush(0, 0, WIDTH, HEIGHT);
 }
 
+/// Does a program drawing on the screen need to call fb_flush? Yes here.
+pub fn needsFlush() bool {
+    return ready;
+}
+
+/// Show what changed in a rectangle of screen pixels.
+pub fn flushRect(x: u32, y: u32, w: u32, h: u32) bool {
+    if (!ready or x >= WIDTH or y >= HEIGHT or w == 0 or h == 0) return false;
+    return gpu.flush(x, y, @min(w, WIDTH - x), @min(h, HEIGHT - y));
+}
+
+/// Fill a rectangle given in 1280x800 boot-picture units.
 fn fill(x: usize, y: usize, w: usize, h: usize, color: u32) void {
-    var yy = y;
-    while (yy < @min(y + h, HEIGHT)) : (yy += 1) {
-        @memset(pixels[yy * WIDTH + x ..][0 .. @min(x + w, WIDTH) - x], color);
+    var yy = y * S;
+    while (yy < @min((y + h) * S, HEIGHT)) : (yy += 1) {
+        const from = @min(x * S, WIDTH);
+        @memset(pixels[yy * WIDTH + from ..][0 .. @min((x + w) * S, WIDTH) - from], color);
     }
 }
 
@@ -41,7 +77,7 @@ fn text(str: []const u8, x: usize, y: usize, scale: usize, color: u32) void {
 }
 
 fn centred(str: []const u8, y: usize, scale: usize, color: u32) void {
-    text(str, (WIDTH - str.len * 8 * scale) / 2, y, scale, color);
+    text(str, (1280 - str.len * 8 * scale) / 2, y, scale, color);
 }
 
 /// The boot picture: a solid dark canvas, one orange with a highlight where
@@ -51,42 +87,34 @@ pub fn splash(status: []const u8) void {
     const shade: u32 = 0xE06A00;
     const shine: u32 = 0xFFC078;
     const leaf: u32 = 0x3DA55C;
-    fill(0, 0, WIDTH, HEIGHT, CANVAS);
+    fill(0, 0, 1280, 800, CANVAS);
 
+    // Drawn at full resolution, so the edge is smooth at 2x.
     const cx: i32 = WIDTH / 2;
-    const cy: i32 = HEIGHT / 2 - 70;
-    var y: i32 = -90;
-    while (y <= 90) : (y += 1) {
-        var x: i32 = -90;
-        while (x <= 90) : (x += 1) {
+    const cy: i32 = (800 / 2 - 70) * S;
+    const r: i32 = 80 * S;
+    var y: i32 = -r - 10 * S;
+    while (y <= r) : (y += 1) {
+        var x: i32 = -r - 10 * S;
+        while (x <= r + 10 * S) : (x += 1) {
             const px: usize = @intCast(cx + x);
             const py: usize = @intCast(cy + y);
-            if (x * x + y * y < 80 * 80) {
+            if (x * x + y * y < r * r) {
                 // Same hue throughout: lit towards the top left, deeper
                 // towards the bottom right, a small bright reflection.
-                const lx = x + 30;
-                const ly = y + 34;
+                const lx = x + 30 * S;
+                const ly = y + 34 * S;
                 var c = orange;
-                if ((x + 16) * (x + 16) + (y + 18) * (y + 18) > 74 * 74) c = shade;
-                if (lx * lx + ly * ly < 15 * 15) c = shine;
+                if ((x + 16 * S) * (x + 16 * S) + (y + 18 * S) * (y + 18 * S) > 74 * 74 * S * S) c = shade;
+                if (lx * lx + ly * ly < 15 * 15 * S * S) c = shine;
                 pixels[py * WIDTH + px] = c;
             }
-            const leaf_x = x - 26;
-            const leaf_y = y + 84;
-            if (leaf_x * leaf_x + leaf_y * leaf_y * 4 < 24 * 24) pixels[py * WIDTH + px] = leaf;
+            const leaf_x = x - 26 * S;
+            const leaf_y = y + 84 * S;
+            if (leaf_x * leaf_x + leaf_y * leaf_y * 4 < 24 * 24 * S * S) pixels[py * WIDTH + px] = leaf;
         }
     }
-    centred("Orange OS", HEIGHT / 2 + 50, 4, 0xF4F4F6);
-    centred("Arm64 native", HEIGHT / 2 + 100, 2, orange);
-    centred(status, HEIGHT / 2 + 140, 1, 0x9A9CA6);
-}
-
-/// For the boot check: how many pixels are not background.
-pub fn drawnPixels() usize {
-    var n: usize = 0;
-    // By reference: `for (pixels)` would copy all 4 MB onto the stack first.
-    for (&pixels) |*p| {
-        if (p.* != CANVAS) n += 1;
-    }
-    return n;
+    centred("Orange OS", 800 / 2 + 50, 4, 0xF4F4F6);
+    centred("Arm64 native", 800 / 2 + 100, 2, orange);
+    centred(status, 800 / 2 + 140, 1, 0x9A9CA6);
 }

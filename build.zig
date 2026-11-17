@@ -773,7 +773,95 @@ pub fn build(b: *std.Build) void {
         .{ .name = "reap-probe", .path = "userland/bin/reap-probe/main.zig" },
         .{ .name = "orphan-probe", .path = "userland/bin/orphan-probe/main.zig" },
         .{ .name = "orphan-slow", .path = "userland/bin/orphan-slow/main.zig" },
+        .{ .name = "ping", .path = "userland/bin/ping/main.zig" },
+        .{ .name = "net", .path = "userland/bin/net/main.zig" },
+        .{ .name = "fetch", .path = "userland/bin/fetch/main.zig" },
+        .{ .name = "socket-probe", .path = "userland/bin/socket-probe/main.zig" },
+        .{ .name = "tcp-probe", .path = "userland/bin/tcp-probe/main.zig" },
+        .{ .name = "net-thread-probe", .path = "userland/bin/net-thread-probe/main.zig" },
+        .{ .name = "net-exit-probe", .path = "userland/bin/net-exit-probe/main.zig" },
     };
+    // The desktop for Arm64 (stage A4): Peel, the apps and their libraries,
+    // wired exactly as the x86 ones above.
+    const arm_opts = .{ .target = arm_user_target, .optimize = user_optimize };
+    const arm_typography_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/typography/typography.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_libpeel_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/libpeel/libpeel.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    arm_libpeel_mod.addImport("pulp", arm_pulp_mod);
+    const arm_segment_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/segment/segment.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    arm_segment_mod.addImport("pulp", arm_pulp_mod);
+    arm_segment_mod.addImport("libpeel", arm_libpeel_mod);
+    arm_segment_mod.addImport("typography", arm_typography_mod);
+    const arm_gfx_mod = b.createModule(.{ .root_source_file = b.path("userland/servers/peel/gfx.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_ui_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/desktop-ui/ui.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    arm_ui_mod.addImport("gfx", arm_gfx_mod);
+    arm_ui_mod.addImport("typography", arm_typography_mod);
+    const arm_keymap_mod = b.createModule(.{ .root_source_file = b.path("userland/apps/squeeze/keymap.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_image_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/image/image.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_account_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/account/account.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_appkit_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/appkit/app.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    arm_appkit_mod.addImport("pulp", arm_pulp_mod);
+    arm_appkit_mod.addImport("libpeel", arm_libpeel_mod);
+    arm_appkit_mod.addImport("ui", arm_ui_mod);
+    arm_appkit_mod.addImport("keymap", arm_keymap_mod);
+    arm_appkit_mod.addImport("image", arm_image_mod);
+    const arm_files_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/files-view/files.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    arm_files_mod.addImport("ui", arm_ui_mod);
+    arm_files_mod.addImport("pulp", arm_pulp_mod);
+    arm_files_mod.addImport("libpeel", arm_libpeel_mod);
+    arm_files_mod.addImport("keymap", arm_keymap_mod);
+    arm_files_mod.addImport("appkit", arm_appkit_mod);
+    const arm_host_protocol_mod = b.createModule(.{ .root_source_file = b.path("userland/libs/host-services/protocol.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_host_model_mod = b.createModule(.{ .root_source_file = b.path("userland/apps/hardware/model.zig"), .target = arm_opts.target, .optimize = arm_opts.optimize });
+    const arm_desktop_programs = [_]UserProgram{
+        .{ .name = "peel", .path = "userland/servers/peel/main.zig" },
+        .{ .name = "squeeze", .path = "userland/apps/squeeze/main.zig" },
+        .{ .name = "grove", .path = "userland/apps/grove/main.zig" },
+        .{ .name = "greetd", .path = "userland/bin/greetd/main.zig" },
+        .{ .name = "greet", .path = "userland/bin/greet/main.zig" },
+        .{ .name = "clock", .path = "userland/bin/clock/main.zig" },
+        .{ .name = "about", .path = "userland/apps/about/main.zig" },
+        .{ .name = "files", .path = "userland/apps/files/main.zig" },
+        .{ .name = "editor", .path = "userland/apps/editor/main.zig" },
+        .{ .name = "viewer", .path = "userland/apps/viewer/main.zig" },
+        .{ .name = "calculator", .path = "userland/apps/calculator/main.zig" },
+        .{ .name = "settings", .path = "userland/apps/settings/main.zig" },
+        .{ .name = "notify", .path = "userland/bin/notify/main.zig" },
+        .{ .name = "trash", .path = "userland/apps/trash/main.zig" },
+        .{ .name = "hardware", .path = "userland/apps/hardware/main.zig" },
+        .{ .name = "host-agent", .path = "userland/servers/host-agent/main.zig" },
+        .{ .name = "host-probe", .path = "userland/bin/host-probe/main.zig" },
+    };
+    for (arm_desktop_programs) |prog| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path(prog.path),
+            .target = arm_user_target,
+            .optimize = user_optimize,
+            .strip = user_optimize != .Debug,
+            .pic = false,
+            .stack_protector = false,
+            .stack_check = false,
+            .sanitize_c = false,
+            .single_threaded = false,
+        });
+        mod.addImport("pulp", arm_pulp_mod);
+        mod.addImport("host_protocol", arm_host_protocol_mod);
+        mod.addImport("host_model", arm_host_model_mod);
+        mod.addImport("libpeel", arm_libpeel_mod);
+        mod.addImport("segment", arm_segment_mod);
+        mod.addImport("typography", arm_typography_mod);
+        mod.addImport("ui", arm_ui_mod);
+        mod.addImport("files_view", arm_files_mod);
+        mod.addImport("gfx", arm_gfx_mod);
+        mod.addImport("keymap", arm_keymap_mod);
+        mod.addImport("account", arm_account_mod);
+        mod.addImport("appkit", arm_appkit_mod);
+        mod.addImport("image", arm_image_mod);
+        const exe = b.addExecutable(.{ .name = prog.name, .root_module = mod, .use_lld = true });
+        exe.setLinkerScript(b.path("userland/user-aarch64.ld"));
+        exe.entry = .{ .symbol_name = "_start" };
+        arm_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "arm64/bin" } } }).step);
+    }
+
     for (arm_programs) |prog| {
         const mod = b.createModule(.{
             .root_source_file = b.path(prog.path),
@@ -837,6 +925,7 @@ pub fn build(b: *std.Build) void {
         .{ .name = "shm-probe", .sources = &.{"userland/bin/shm-probe/probe.c"} },
         .{ .name = "random-probe", .sources = &.{"userland/bin/random-probe/probe.c"} },
         .{ .name = "signal-probe", .sources = &.{"userland/bin/signal-probe/probe.c"} },
+        .{ .name = "data-probe", .sources = &.{"userland/bin/data-probe/probe.c"} },
     };
     for (arm_c_programs) |program| {
         const mod = b.createModule(.{

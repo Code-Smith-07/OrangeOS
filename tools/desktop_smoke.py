@@ -19,6 +19,58 @@ from vm_profile import resolve
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
+def arm_accel():
+    """Apple's Hypervisor (or KVM) when the host is Arm, else emulation."""
+    import platform
+    if platform.machine() not in ("arm64", "aarch64"):
+        return "tcg"
+    if sys.platform == "darwin":
+        out = subprocess.run(["qemu-system-aarch64", "-accel", "help"], capture_output=True, text=True).stdout
+        return "hvf" if "hvf" in out else "tcg"
+    return "kvm" if os.access("/dev/kvm", os.W_OK) else "tcg"
+
+
+def machine(disk_path=None):
+    """The QEMU command for the system under test. ORANGE_ARCH=arm64 runs
+    the Arm64 build (zig build arm -Ddesktop-profile, scripts/mkdisk-arm.sh)
+    with its paravirtual devices; the tests themselves are the same."""
+    profile = resolve()
+    if os.environ.get("ORANGE_ARCH", "x86_64") == "arm64":
+        accel = os.environ.get("ORANGE_ARM_ACCEL") or arm_accel()
+        return [
+            "qemu-system-aarch64", "-M", "virt,gic-version=3", "-accel", accel,
+            "-cpu", "max" if accel == "tcg" else "host", *profile.qemu_args(),
+            "-global", "virtio-mmio.force-legacy=false", "-device", "virtio-gpu-device",
+            "-drive", f"id=disk0,file={disk_path or ROOT / 'build/arm64-disk.img'},format=raw,if=none,snapshot=on",
+            "-device", "virtio-blk-device,drive=disk0",
+            "-netdev", "user,id=n0", "-device", "virtio-net-device,netdev=n0",
+            "-device", "virtio-keyboard-device", "-device", "virtio-mouse-device",
+            "-kernel", str(ROOT / "zig-out/bin/kernel-arm64.elf"),
+        ]
+    return [
+        "qemu-system-x86_64", "-M", "q35", *profile.qemu_args(),
+        "-cdrom", str(ROOT / "build/orange.iso"), "-boot", "d",
+        "-drive", f"id=disk0,file={disk_path or ROOT / 'build/disk.img'},format=raw,if=none,snapshot=on",
+        "-device", "ahci,id=ahci", "-device", "ide-hd,drive=disk0,bus=ahci.0",
+        "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+    ]
+
+
+def arm_devices(extra_args):
+    """On Arm, a disk the tests attach as a PC IDE drive becomes a virtio
+    disk; everything else passes through unchanged."""
+    if os.environ.get("ORANGE_ARCH", "x86_64") != "arm64":
+        return list(extra_args)
+    return [re.sub(r"^ide-hd,drive=([^,]+),bus=ahci\.\d+$", r"virtio-blk-device,drive=\1", a) for a in extra_args]
+
+
+def system_image():
+    """(root filesystem folder, disk image, filesystem MiB) of the system
+    under test, for tests that build a modified copy of the disk."""
+    if os.environ.get("ORANGE_ARCH", "x86_64") == "arm64":
+        return ROOT / "build/arm64-rootfs", ROOT / "build/arm64-disk.img", 64  # scripts/mkdisk-arm.sh
+    return ROOT / "build/rootfs", ROOT / "build/disk.img", 96  # scripts/mkdisk.sh
+
 
 class Guest:
     def __init__(self, extra_args=(), disk_path=None):
@@ -26,14 +78,10 @@ class Guest:
         self.output = pathlib.Path(tempfile.mkdtemp(prefix="orange-daybreak-"))
         self.serial = self.output / "serial.log"
         self.process = subprocess.Popen([
-            "qemu-system-x86_64", "-M", "q35", *self.profile.qemu_args(),
-            "-cdrom", str(ROOT / "build/orange.iso"), "-boot", "d",
-            "-drive", f"id=disk0,file={disk_path or ROOT / 'build/disk.img'},format=raw,if=none,snapshot=on",
-            "-device", "ahci,id=ahci", "-device", "ide-hd,drive=disk0,bus=ahci.0",
-            "-netdev", "user,id=n0", "-device", "e1000,netdev=n0",
+            *machine(disk_path),
             "-serial", f"file:{self.serial}", "-display", "none",
             "-qmp", f"unix:{self.output / 'qmp.sock'},server=on,wait=off",
-            *extra_args,
+            *arm_devices(extra_args),
             "-no-reboot", "-no-shutdown",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.sock = socket.socket(socket.AF_UNIX)

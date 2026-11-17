@@ -11,6 +11,7 @@
 //! the desktop (docs/design/015).
 
 const cpu = @import("cpu.zig");
+const spinlock = @import("../../sync/spinlock.zig");
 
 // ── virtio over memory-mapped registers (version 2) ────────────────────────
 const MAGIC = 0x000;
@@ -161,10 +162,15 @@ pub fn init(transport_physical: u64, pixels: u64, w: u32, h: u32) bool {
     return command(SetScanout, .{ .header = .{ .kind = CMD_SET_SCANOUT }, .rect = .{ .width = w, .height = h }, .scanout = 0, .resource = RESOURCE });
 }
 
-/// Show the whole picture as it is now.
-pub fn present() bool {
+var lock: spinlock.SpinLock = .{};
+
+/// Show what changed inside one rectangle of the picture.
+pub fn flush(x: u32, y: u32, w: u32, h: u32) bool {
     if (base == 0) return false;
-    const whole: Rect = .{ .width = width, .height = height };
-    if (!command(Transfer, .{ .header = .{ .kind = CMD_TRANSFER_TO_HOST_2D }, .rect = whole, .resource = RESOURCE })) return false;
-    return command(Flush, .{ .header = .{ .kind = CMD_RESOURCE_FLUSH }, .rect = whole, .resource = RESOURCE });
+    const state = spinlock.acquireIrqSave(&lock);
+    defer spinlock.releaseIrqRestore(&lock, state);
+    const area: Rect = .{ .x = x, .y = y, .width = w, .height = h };
+    const offset = (@as(u64, y) * width + x) * 4;
+    if (!command(Transfer, .{ .header = .{ .kind = CMD_TRANSFER_TO_HOST_2D }, .rect = area, .offset = offset, .resource = RESOURCE })) return false;
+    return command(Flush, .{ .header = .{ .kind = CMD_RESOURCE_FLUSH }, .rect = area, .resource = RESOURCE });
 }

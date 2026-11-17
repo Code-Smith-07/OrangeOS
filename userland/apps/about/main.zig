@@ -16,7 +16,7 @@ fn prepare(win: *const libpeel.Window) void {
     s.rounded(.{ .x = 24, .y = 135, .w = 372, .h = 122 }, 12, 0xE1E7EF, 255);
     s.rounded(.{ .x = 25, .y = 136, .w = 370, .h = 120 }, 11, 0xFFFFFF, 255);
     const keys = [_][]const u8{ "Version", "Architecture", "Kernel", "Desktop" };
-    const values = [_][]const u8{ "0.1.0", "Intel 64-bit / x86_64", "Zest + CitrusFS", "Peel + native apps" };
+    const values = [_][]const u8{ "0.1.0", if (pulp.is_arm) "Arm 64-bit / arm64" else "Intel 64-bit / x86_64", "Zest + CitrusFS", "Peel + native apps" };
     for (keys, values, 0..) |key, value, i| {
         const y = 149 + @as(i32, @intCast(i)) * 27;
         ui.label(&s, key, 39, y, 1, 0x778397);

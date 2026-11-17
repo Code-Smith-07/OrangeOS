@@ -194,6 +194,7 @@ pub const Nr = enum(u64) {
     input_read = 72,
     input_bind = 73,
     input_wait = 74,
+    fb_flush = 75,
     uptime = 60,
     wall_time = 62,
     _,
@@ -350,6 +351,7 @@ pub export fn syscallDispatch(frame: *SyscallFrame) callconv(.c) u64 {
         .shm_map => sysShmMap(frame.arg(0), frame.arg(1)),
         .handle_close => sysHandleClose(frame.arg(0)),
         .fb_acquire => sysFbAcquire(frame.arg(0)),
+        .fb_flush => sysFbFlush(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3)),
         .fb_map => sysFbMap(),
         .input_read => sysInputRead(frame.arg(0), frame.arg(1)),
         .input_bind => sysInputBind(frame.arg(0)),
@@ -2367,7 +2369,8 @@ fn sysFbAcquire(info_ptr: u64) i64 {
         .red_shift = f.red_shift,
         .green_shift = f.green_shift,
         .blue_shift = f.blue_shift,
-        .reserved = 0,
+        // Bit 0: call fb_flush after drawing (a virtual GPU).
+        .reserved = if (arch.display.needsFlush()) 1 else 0,
     };
 
     const pml4 = vmm.currentCr3();
@@ -2376,6 +2379,15 @@ fn sysFbAcquire(info_ptr: u64) i64 {
         return EFAULT;
     };
     return 0;
+}
+
+/// Show what the screen's owner drew inside a rectangle of screen pixels.
+/// Needed only where fb_acquire said so; harmless elsewhere.
+fn sysFbFlush(x: u64, y: u64, w: u64, h: u64) i64 {
+    const t = sched.currentTask() orelse return EIO;
+    if (fb_owner != t.ownerId()) return -13; // EACCES
+    if (x > std.math.maxInt(u32) or y > std.math.maxInt(u32) or w > std.math.maxInt(u32) or h > std.math.maxInt(u32)) return EINVAL;
+    return if (arch.display.flushRect(@intCast(x), @intCast(y), @intCast(w), @intCast(h))) 0 else EIO;
 }
 
 /// Map the framebuffer into the caller. Requires fb_acquire first.
@@ -2557,7 +2569,7 @@ fn packIp(a: [4]u8) u32 {
 }
 
 fn sysNetInfo(out: u64) i64 {
-    const mac = @import("../drivers/net/e1000.zig").macAddress();
+    const mac = @import("../drivers/net/nic.zig").macAddress();
     const info = NetInfo{
         .ip = packIp(net.local_ip),
         .gateway = packIp(net.gateway_ip),

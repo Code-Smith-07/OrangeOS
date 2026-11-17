@@ -1,6 +1,6 @@
 # 015: Orange OS on Arm64, at native speed on Apple Silicon
 
-Status: stages A0, A1 and A2 done (17 Nov 2026). A3 onward not started.
+Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. A5 (the browser) onward not started.
 
 ## 1. Why
 
@@ -58,17 +58,19 @@ The x86 system is slower still than the emulated column, because x86 on
 Arm is a harder translation than Arm on Arm. The timer row matters for
 sound: late interrupts are the gaps you hear.
 
-## 4. What exists now (A0 to A2)
+## 4. What exists now (A0 to A4)
 
 ```sh
-zig build arm               # the kernel and 36 programs for Arm64
-scripts/mkdisk-arm.sh       # build/arm64-disk.img
-scripts/run-arm.sh          # native on an Arm host, emulated elsewhere
-python3 tools/arm_smoke.py  # everything below, natively and emulated
+zig build arm               # the kernel and 61 programs for Arm64
+scripts/mkdisk-arm.sh       # build/arm64-disk.img and the data disk
+scripts/run-arm.sh          # the desktop, native on an Arm host
+python3 tools/arm_smoke.py  # kernel, programs, devices, natively and emulated
 ```
 
-It boots to the shell on the serial console: init (PID 1) starts Juice,
-and typed commands run programs from the disk. There is no desktop yet.
+It boots to the same desktop as the PC: Peel, the Dock, the menu bar,
+every app, the data disk, the network. On a Mac it opens full screen and
+sharp, like `scripts/run-desktop.sh`. The PC's own desktop test suites run
+unchanged on it (`ORANGE_ARCH=arm64`, section A4 below).
 
 ### A0: the machine
 
@@ -166,6 +168,64 @@ native speed they hardly ever did (0 to 77 moves in 1,600). Its workers
 now keep the processors busy for 1 ms before sleeping; it sees about
 1,000 moves a run, on x86 as well.
 
+### A3: devices (virtio)
+
+The paravirtual devices Parallels and VMware use, on the memory-mapped
+virtio transport QEMU's Arm machine offers:
+
+| File (kernel/drivers/virtio/) | What it does |
+|---|---|
+| `mmio.zig` | Finding a device, agreeing features, split virtqueues, DMA pages; shared by the drivers |
+| `blk.zig` | The disk: the image file itself, writes kept, flush supported. The disk and the data disk (`/data`) |
+| `net.zig` | The network card, behind the same interface as the e1000 (`drivers/net/nic.zig` picks whichever exists), so DHCP, DNS, TCP and the sockets are unchanged |
+| `input.zig` | Keyboard, mouse and tablet. Linux key codes 1 to 88 are already PC scan codes; the extended keys are mapped. A tablet's position becomes movement scaled to the screen |
+
+Proven natively: DHCP lease, DNS, ping to the gateway in 2 ms, an HTTP page
+fetched from the internet; files on the data disk survive three reboots
+(`data-probe`); the keyboard and mouse drive the desktop.
+
+The in-memory disk (A2) remains as a fallback when no virtio disk exists.
+Completions and input are polled (input 1000 times a second, as USB input
+on the PC); their interrupts are a later improvement.
+
+### A4: the desktop
+
+No line of Peel or the apps had to change for Arm, apart from two labels
+that now say "Arm 64-bit". What was needed:
+
+- The screen: `arch/aarch64/display.zig` makes a 2560x1600 picture in
+  ordinary memory (the PC desktop's size), shows it through virtio-gpu, and
+  hands it to Peel through the same fb_acquire/fb_map calls as a PC
+  framebuffer.
+- A virtual GPU only shows what it is told changed, so there is one new
+  call, `fb_flush(x, y, w, h)`. fb_acquire says whether it is needed (bit 0
+  of FbInfo.reserved); Peel calls it after each presented rectangle and
+  after drawing the pointer. On a PC it is never called.
+- The build wires Peel, the apps and their libraries for Arm exactly as
+  for x86; `scripts/mkdisk-arm.sh` adds the desktop's services, wallpapers,
+  pictures and trust store.
+- `tools/desktop_smoke.py` builds the Arm machine when `ORANGE_ARCH=arm64`
+  is set (and turns the IDE data disk some suites attach into a virtio
+  one), so the PC's suites test the Arm desktop as they are.
+
+The PC's desktop suites on the Arm machine, natively (17 Nov 2026):
+
+| Suite | Result |
+|---|---|
+| `desktop_smoke` (windows, Dock, themes, wallpapers, drag, Files, ...) | 58 of 58 checks pass |
+| `files_smoke`, `files_ops_smoke` (with the data disk), `apps_smoke` | pass |
+| `menus_smoke`, `windows_smoke`, `spotlight_smoke` | pass |
+| `control_panel_smoke`, `dark_chrome_smoke`, `welcome_smoke`, `calendar_smoke` | pass |
+| `input_smoke` | not yet: its probe is built with the browser (A5) |
+| `settings_smoke` | not yet: it needs the Mac bridge, which needs PCI on Arm (A7) |
+
+`tools/arm_smoke.py`: 55 checks pass natively and emulated.
+
+Three things only the desktop showed, fixed: Peel drew the pointer after
+its flush, so a virtual GPU never showed it (it now flushes the pointer's
+area too); the kernel did not print the "framebuffer:" line the suites
+wait for; `files_smoke` built its test disk from the PC's programs.
+
 ### Found on the way
 
 - QEMU only places the device tree at the start of memory if the kernel
@@ -185,12 +245,12 @@ now keep the processors busy for 1 ms before sleeping; it sees about
 
 ### Limits, stated plainly
 
-- No desktop: no keyboard or mouse device, no display beyond the boot
-  picture (A3, A4). The console is the serial line.
-- The disk is a copy in memory: writes are lost at power off (A3 brings
-  virtio-blk). No network yet.
-- Not yet on Arm: C++ programs (libc++), the JIT probes (they generate x86
-  code), the browser (A5).
+- Not yet on Arm: the browser (A5), sound (A6), C++ programs (libc++), the
+  JIT probes (they generate x86 code).
+- The Mac companion (real Wi-Fi, Bluetooth, battery, volume in the menu
+  bar) reaches the PC machine through a virtio-serial PCI device; the Arm
+  machine has no PCI yet, so its menu bar shows "?" there (A7).
+- Device completions and input are polled, not interrupt-driven.
 - Kernel thread stacks have no guard pages, on either processor.
 - Only QEMU's `virt` machine with GICv3.
 
@@ -204,8 +264,8 @@ honest guesses in working sessions, not promises.
 | A0 | Boot, device tree, exceptions, interrupts, timer, all processors, virtual GPU | `arm_smoke.py` | done |
 | A1 | One kernel, two processors: an `arch` interface (interrupt on/off, per-processor data, context switch, page tables, system call entry, user copy) that the shared code uses instead of importing `arch/x86_64` directly (29 files did). Arm page tables with proper permissions. | The x86 tests still pass; the kernel's own memory, scheduler and file system tests pass on Arm | done 17 Nov 2026 |
 | A2 | Programs: user mode (EL0), system calls by `svc`, signals, FPU/SIMD state per task, ELF loading. musl for Arm64 through `userland/libs/musl-orange` (five assembly files redone). | The runtime suite on Arm | done 17 Nov 2026 |
-| A3 | Devices: PCI (ECAM from the device tree), then virtio-blk, virtio-net, virtio-input (keyboard, tablet), virtio-sound, virtio-gpu with interrupts. The existing NVMe, AHCI, e1000, xHCI and HDA drivers work over PCI once A1 is done. | Disk, network and input tests on Arm | medium |
-| A4 | The desktop: Peel and every app are Zig with no x86 code, so this is a rebuild for the Arm target plus the display path. | `desktop_smoke.py` and the rest on Arm | small |
+| A3 | Devices: virtio-blk, virtio-net, virtio-input (keyboard, mouse, tablet) on the memory-mapped transport. Still to come: PCI (for the companion bridge and other hypervisors, A7), virtio-sound (A6), interrupts instead of polling. | Disk, network and input tests on Arm | done 17 Nov 2026 |
+| A4 | The desktop: Peel and every app are Zig with no x86 code, so this is a rebuild for the Arm target plus the display path. | `desktop_smoke.py` and the rest on Arm | done 17 Nov 2026 |
 | A5 | The browser: rebuild the 27 libraries and WPE WebKit for `aarch64-linux-musl` with the same scripts (`tools/wpe/build_deps.py`, a second cross file). JavaScriptCore's Arm64 JIT is its best supported one, and its separated write/execute heap (our patch 0008) was written for Arm64 first. Many hours of compiling, about 18 GB of build tree. | `browser_smoke.py` on Arm | large, mostly machine time |
 | A6 | YouTube again, natively: `tools/youtube_check.py` on Arm. Target: 720p at the film's own frame rate, film time equal to real time, no gaps in the sound. Raise the default video limit when measured. | The numbers in a table here | small |
 | A7 | Run it like an app: the Mac preview (`scripts/run-desktop.sh` and the companion) starts the Arm system; UEFI boot so UTM, VMware Fusion and Parallels can start it too. | The owner uses it | medium |
