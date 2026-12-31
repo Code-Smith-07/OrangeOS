@@ -1,6 +1,6 @@
 # 015: Orange OS on Arm64, at native speed on Apple Silicon
 
-Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. A5 (the browser) onward not started.
+Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. sound and C++ work too (31 Dec 2026). A5 (the browser) is in progress.
 
 ## 1. Why
 
@@ -61,7 +61,7 @@ sound: late interrupts are the gaps you hear.
 ## 4. What exists now (A0 to A4)
 
 ```sh
-zig build arm               # the kernel and 61 programs for Arm64
+zig build arm               # the kernel and 65 programs for Arm64
 scripts/mkdisk-arm.sh       # build/arm64-disk.img and the data disk
 scripts/run-arm.sh          # the desktop, native on an Arm host
 python3 tools/arm_smoke.py  # kernel, programs, devices, natively and emulated
@@ -226,6 +226,32 @@ its flush, so a virtual GPU never showed it (it now flushes the pointer's
 area too); the kernel did not print the "framebuffer:" line the suites
 wait for; `files_smoke` built its test disk from the PC's programs.
 
+### Sound, C++ and what the browser needs from the kernel (31 Dec 2026)
+
+- **Sound.** `kernel/drivers/virtio/sound.zig` is the virtual machine's
+  sound card behind the same `/dev/audio` as the PC's HD Audio
+  (`kernel/drivers/audio/sound.zig` picks whichever exists): 48 kHz, 16-bit
+  stereo, a write waits while a third of a second is queued, a pause plays
+  silence. `run-arm.sh` sends it to the Mac's speakers. `audio_smoke.py`
+  records the card and checks both tones, the pause and that nothing is
+  cut. It found two faults in the first version: a queue meant for 16
+  blocks held 5, and silence was put into the middle of a tone when a
+  program was only a little behind.
+- **C++ and the browser's build.** build.zig makes libc++, libunwind and
+  the browser with one recipe for both processors (`addCxxAndBrowser`).
+  `ORANGE_WPE_ARCH=aarch64 tools/wpe/build_deps.py` builds the libraries
+  into `build/wpe-arm64`; independent packages may build side by side.
+- **Processor features.** Only the kernel can read what an Arm processor
+  supports. Programs now get it as on Linux (`AT_HWCAP`, `AT_HWCAP2`;
+  `kernel/arch/aarch64/features.zig`), so OpenSSL, FFmpeg and JavaScriptCore
+  can use the AES, dot product and atomic instructions. SVE, SME and pointer
+  authentication are left out: the scheduler does not keep their state.
+- **A fault that would have stopped the JIT.** Making new code visible to
+  the processor (`dc cvau`, `ic ivau`) reports itself as a write when its
+  page is not in memory yet. The kernel took it for a write to read/execute
+  memory and ended the program. It now looks at the bit that marks cache
+  maintenance, as Linux does. `jit-alias-probe` has an Arm form and covers it.
+
 ### Found on the way
 
 - QEMU only places the device tree at the start of memory if the kernel
@@ -245,8 +271,7 @@ wait for; `files_smoke` built its test disk from the PC's programs.
 
 ### Limits, stated plainly
 
-- Not yet on Arm: the browser (A5), sound (A6), C++ programs (libc++), the
-  JIT probes (they generate x86 code).
+- Not yet on Arm: the browser (A5).
 - The Mac companion (real Wi-Fi, Bluetooth, battery, volume in the menu
   bar) reaches the PC machine through a virtio-serial PCI device; the Arm
   machine has no PCI yet, so its menu bar shows "?" there (A7).

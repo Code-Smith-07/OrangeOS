@@ -7,7 +7,8 @@ const std = @import("std");
 const vmm = @import("../mm/vmm.zig");
 const pmm = @import("../mm/pmm.zig");
 const elf = @import("../lib/elf.zig");
-const user = @import("../arch/arch.zig").user;
+const arch = @import("../arch/arch.zig");
+const user = arch.user;
 const task_mod = @import("task.zig");
 const sched = @import("sched.zig");
 const console = @import("../console.zig");
@@ -72,7 +73,9 @@ const AT_UID = 11;
 const AT_EUID = 12;
 const AT_GID = 13;
 const AT_EGID = 14;
+const AT_HWCAP = 16;
 const AT_SECURE = 23;
+const AT_HWCAP2 = 26;
 const AT_EXECFN = 31;
 
 /// Copy bytes into a user address space through the HHDM, page by page. The
@@ -118,7 +121,12 @@ fn buildInitialStack(pml4: u64, node: *const vfs.Node, loaded: elf.Loaded, path:
     const headers_address = cursor;
     writeUser(pml4, headers_address, headers);
 
-    const auxv = [_]u64{
+    // Arm programs learn the processor's features here (arch/aarch64/features.zig).
+    const features = if (arch.is_arm) blk: {
+        const caps = arch.features.hwcap();
+        break :blk [_]u64{ AT_HWCAP, caps.hwcap, AT_HWCAP2, caps.hwcap2 };
+    } else [_]u64{};
+    const auxv = features ++ [_]u64{
         AT_PHDR,   headers_address,
         AT_PHENT,  loaded.phentsize,
         AT_PHNUM,  loaded.phnum,
@@ -161,7 +169,7 @@ fn buildInitialStack(pml4: u64, node: *const vfs.Node, loaded: elf.Loaded, path:
     std.debug.assert(at == count);
     // Keep argc (words[1]) 16-byte aligned.
     cursor = std.mem.alignBackward(u64, cursor - (count - 1) * 8, 16);
-    if (@import("../arch/arch.zig").is_arm) {
+    if (arch.is_arm) {
         // Arm has no return-address slot: a program starts with the stack
         // pointer on argc, 16-byte aligned, as every Arm function expects.
         writeUser(pml4, cursor, std.mem.sliceAsBytes(words[1..count]));

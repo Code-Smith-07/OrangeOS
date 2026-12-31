@@ -3,4 +3,5 @@
 test {
     _ = @import("arch/aarch64/fdt.zig");
     _ = @import("arch/aarch64/pte.zig");
+    _ = @import("arch/aarch64/features.zig");
 }

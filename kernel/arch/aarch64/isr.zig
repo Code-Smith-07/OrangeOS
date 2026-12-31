@@ -135,7 +135,13 @@ fn userFault(frame: *TrapFrame, syndrome: u64) void {
     if (is_abort and not_mapped) {
         if (sched.currentTask()) |task| {
             if (task.user_space) |space| {
-                const access: user_vm.Access = if (class == CLASS_INSTRUCTION_ABORT_USER) .execute else if (syndrome & (1 << 6) != 0) .write else .read;
+                // Cache maintenance by a program (making new code visible to
+                // instruction fetch) reports itself as a write, bit 6, but
+                // only needs to read: bit 8 tells the two apart. Without
+                // this, code compiled at run time could not be run from a
+                // read/execute mapping whose page was not in memory yet.
+                const writes = syndrome & (1 << 6) != 0 and syndrome & (1 << 8) == 0;
+                const access: user_vm.Access = if (class == CLASS_INSTRUCTION_ABORT_USER) .execute else if (writes) .write else .read;
                 // From a program no kernel lock is held, and the VM lock needs
                 // interrupts on: another processor holding it may be waiting
                 // for this one to answer a TLB shootdown (as on x86).

@@ -5,7 +5,8 @@
 # machine's memory, where the kernel finds it as its first disk.
 #
 #   zig build arm && scripts/mkdisk-arm.sh
-#   ORANGE_ARM_RUNTIME=1 ...   start the runtime checks instead of the shell
+#   ORANGE_WPE_PROBES=1 ...    with the browser, after 'zig build arm
+#                              -Dwpe-probes' (docs/design/015, stage A5)
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -16,6 +17,10 @@ FSIMG=build/arm64-citrus.img
 DISK=build/arm64-disk.img
 FS_MIB=64
 DISK_MIB=80
+if [ "${ORANGE_WPE_PROBES:-0}" = 1 ]; then
+    FS_MIB=$((FS_MIB + 900))
+    DISK_MIB=$((DISK_MIB + 900))
+fi
 
 [ -f "$BIN/init" ] || { echo "mkdisk-arm: $BIN/init not found; run 'zig build arm' first" >&2; exit 1; }
 
@@ -26,7 +31,12 @@ printf 'NAME="Orange OS"\nVERSION="0.1.0"\nKERNEL="Zest"\nARCH="arm64"\n' > "$RO
 cp "$BIN/init" "$ROOTFS/sbin/init"
 for prog in "$BIN"/*; do
     name="$(basename "$prog")"
-    [ "$name" = init ] || cp "$prog" "$ROOTFS/bin/$name"
+    case "$name" in
+    # init has its own place; the browser and its helpers are large and go
+    # on only when asked for (scripts/stage-wpe.sh, below).
+    init | glib-probe | wpe-libs-probe | jsc | jsc-probe | https-probe | gst-probe | input-probe | wpe-render | orange-browser | WPEWebProcess | WPENetworkProcess) ;;
+    *) cp "$prog" "$ROOTFS/bin/$name" ;;
+    esac
 done
 
 mkdir -p "$ROOTFS/share/wallpapers" "$ROOTFS/share/pictures" "$ROOTFS/share/licenses" "$ROOTFS/Trash"
@@ -59,6 +69,10 @@ squeeze /bin/squeeze once
 grove   /bin/grove   once
 juice   /bin/juice   essential
 CONF
+# The sound check (tools/audio_smoke.py), as on the PC.
+if [ "${ORANGE_AUDIO_PROBE:-0}" = 1 ]; then
+    printf 'audio-probe /bin/audio-probe once\n' >> "$ROOTFS/etc/seed.conf"
+fi
 else
 cat > "$ROOTFS/etc/seed.conf" <<'CONF'
 # Orange OS service configuration (Arm64, shell only)
@@ -67,9 +81,19 @@ juice   /bin/juice   essential
 CONF
 fi
 
+if [ "${ORANGE_WPE_PROBES:-0}" = 1 ]; then
+    sh scripts/stage-wpe.sh "$BIN" "$ROOTFS" build/wpe-arm64
+    if [ "${ORANGE_INPUT_PROBE:-0}" = 1 ]; then
+        printf 'input-probe /bin/input-probe once\n' >> "$ROOTFS/etc/seed.conf"
+    fi
+    if [ "${ORANGE_MEDIA_PROBE:-0}" = 1 ]; then
+        printf 'gst-probe /bin/gst-probe once\n' >> "$ROOTFS/etc/seed.conf"
+    fi
+fi
+
 python3 tools/mkcitrusfs/mkcitrusfs.py "$FSIMG" "$ROOTFS" "$FS_MIB"
 python3 tools/mkdisk/mkdisk.py "$DISK" "$DISK_MIB" "$FSIMG"
 # The data disk (/data: Documents, settings, the browser's cookies). Kept
 # when it exists, so rebuilding the system never erases what is saved.
 python3 tools/mkdata.py build/arm64-data.img --keep
-echo "mkdisk-arm: $DISK ready ($(ls "$BIN" | wc -l | tr -d ' ') programs)"
+echo "mkdisk-arm: $DISK ready ($(ls "$ROOTFS/bin" | wc -l | tr -d ' ') programs)"

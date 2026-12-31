@@ -66,7 +66,9 @@ def main():
         time.sleep(.8)
         g.key("ret")
         g.until(lambda: "files: listed /:" in g.log(), "Files opens", 30)
-        g.until(lambda: menu_bar(g)[0] == "Files", "the menu bar shows Files")
+        # The bar changes to Files at once, with only Window; Files' own
+        # menus follow when the app sends them.
+        g.until(lambda: menu_bar(g)[0] == "Files" and "File" in menu_bar(g)[1], "the menu bar shows Files")
         name, titles = menu_bar(g)
         assert list(titles) == ["File", "View", "Go", "Window"], titles
         files = int(re.search(r'peel: window (\d+) "Files"', g.log())[1])

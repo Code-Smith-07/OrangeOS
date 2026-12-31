@@ -31,6 +31,7 @@ const virtio = @import("drivers/virtio/mmio.zig");
 const virtio_blk = @import("drivers/virtio/blk.zig");
 const virtio_net = @import("drivers/virtio/net.zig");
 const virtio_input = @import("drivers/virtio/input.zig");
+const virtio_sound = @import("drivers/virtio/sound.zig");
 const net = @import("net/net.zig");
 const partition = @import("drivers/block/partition.zig");
 const vfs = @import("fs/vfs/vfs.zig");
@@ -173,6 +174,7 @@ fn scanDevices() void {
             },
             virtio.ID_NET => if (virtio_net.init(dev)) console.ok("virtio-net found", .{}),
             virtio.ID_INPUT => if (virtio_input.init(dev)) console.ok("virtio-input device found", .{}),
+            virtio.ID_SOUND => _ = virtio_sound.init(dev),
             else => {},
         }
     }

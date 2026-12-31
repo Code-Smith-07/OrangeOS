@@ -17,6 +17,11 @@ on QEMU's Arm "virt" machine and checks:
      natively and emulated, and the times compared: that ratio is the
      reason for the port.
 
+With ORANGE_WPE_PROBES=1 the runtime image also holds the browser's parts
+(docs/design/015, stage A5; build them first with ORANGE_WPE_ARCH=aarch64
+tools/wpe/build_deps.py) and init checks GLib, the libraries, JavaScriptCore
+with its JIT, HTTPS and a WebKit render.
+
 Leaves the ordinary image built, so scripts/run-arm.sh works after. The
 desktop itself is tested by the PC's own suites, run on Arm:
 ORANGE_ARCH=arm64 python3 tools/desktop_smoke.py (and files_smoke, ...),
@@ -48,8 +53,11 @@ def native_accel():
     return "kvm" if os.access("/dev/kvm", os.W_OK) else None
 
 
+BROWSER = os.environ.get("ORANGE_WPE_PROBES") == "1"
+
+
 def build(runtime_test):
-    args = ["zig", "build", "arm"] + (["-Druntime-test"] if runtime_test else [])
+    args = ["zig", "build", "arm"] + (["-Druntime-test"] if runtime_test else []) + (["-Dwpe-probes"] if BROWSER else [])
     subprocess.run(args, cwd=ROOT, check=True)
     subprocess.run(["sh", "scripts/mkdisk-arm.sh"], cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
 
@@ -169,7 +177,7 @@ def system_checks(name, accel, cpus=4, memory=1024, machine="virt,gic-version=3"
 
 
 def runtime_checks(name, accel):
-    m = Machine(accel)
+    m = Machine(accel, memory=3072 if BROWSER else 1024)
     try:
         done = m.until(lambda t: "all Arm64 checks" in t or "runtime: FAIL" in t or "KERNEL PANIC" in t or "[FAIL]" in t, 1800)
         seconds = time.time() - m.started
@@ -186,6 +194,9 @@ def runtime_checks(name, accel):
 
 def main():
     native = native_accel()
+    if BROWSER:
+        from runtime_smoke import https_server
+        https_server()  # what https-probe and wpe-render load, at 10.0.2.2
     build(runtime_test=True)
     timings = {}
     if native:

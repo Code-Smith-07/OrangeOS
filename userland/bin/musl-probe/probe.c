@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/stat.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -109,6 +110,19 @@ int main(int argc, char **argv)
 	CHECK(fopen("/etc/missing", "r") == NULL && errno == ENOENT, "missing file");
 	errno = 0;
 	CHECK(fopen("/etc/motd", "w") == NULL && errno == EROFS, "read-only filesystem");
+
+#ifdef __aarch64__
+	/* The kernel reports the processor's features (AT_HWCAP). Every Arm64
+	 * processor OrangeOS runs on has floating point and SIMD; a reported
+	 * atomic instruction must really run. */
+	unsigned long features = getauxval(AT_HWCAP);
+	CHECK((features & 3) == 3, "floating point and SIMD reported");
+	if (features & (1 << 8)) {
+		long value = 40, add = 2, before_add;
+		__asm__ volatile(".arch_extension lse\n\tldaddal %2, %0, %1" : "=&r"(before_add), "+Q"(value) : "r"(add) : "memory");
+		CHECK(before_add == 40 && value == 42, "reported atomics run");
+	}
+#endif
 
 	pthread_t threads[THREADS];
 	for (long i = 0; i < THREADS; i++)

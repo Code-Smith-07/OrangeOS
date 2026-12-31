@@ -344,7 +344,6 @@ pub fn build(b: *std.Build) void {
     }
     const musl_lib = b.addLibrary(.{ .linkage = .static, .name = "c", .root_module = musl_mod });
 
-    const CProgram = struct { name: []const u8, sources: []const []const u8 };
     const c_programs = [_]CProgram{
         .{ .name = "musl-probe", .sources = &.{"userland/bin/musl-probe/probe.c"} },
         .{ .name = "file-probe", .sources = &.{"userland/bin/file-probe/probe.c"} },
@@ -388,258 +387,23 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(exe);
     }
 
-    // ── C++ standard library on musl ─────────────────────────────────────────
-    // libc++, libc++abi and libunwind (LLVM 19) from the pinned Zig
-    // toolchain, configured the way Zig configures them for a musl target
-    // (Zig replaces __config_site with -D flags). Exceptions and RTTI are on:
-    // libunwind finds each program's .eh_frame_hdr through musl's
-    // dl_iterate_phdr, which reads the program headers the kernel passes in
-    // the auxiliary vector. `-fhosted` undoes the -ffreestanding Zig adds for
-    // the freestanding target: these are hosted libraries over musl. The
-    // libc++ headers go in with -I, ahead of Zig's builtin C headers, because
-    // they wrap them (<stddef.h> and friends) with #include_next; they mark
-    // themselves as system headers.
-    const cxx_config = [_][]const u8{
-        "-D_LIBCPP_ABI_VERSION=1",
-        "-D_LIBCPP_ABI_NAMESPACE=__1",
-        "-D_LIBCPP_HAS_THREAD_API_PTHREAD",
-        "-D_LIBCPP_HAS_MUSL_LIBC",
-        "-D_LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS",
-        "-D_LIBCPP_PSTL_BACKEND_SERIAL",
-        "-D_LIBCPP_HARDENING_MODE_DEFAULT=_LIBCPP_HARDENING_MODE_NONE",
-        "-D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS",
-        "-D_LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS",
-        "-D_LIBUNWIND_DISABLE_VISIBILITY_ANNOTATIONS",
-        // What clang's Linux driver defines for C++; musl otherwise hides
-        // POSIX declarations under a strict -std=c++NN.
-        "-D_GNU_SOURCE",
-    };
-    const cxx_common = [_][]const u8{ "-nostdinc", "-nostdinc++", "-fhosted", "-fno-stack-protector", "-mno-red-zone", "-mno-avx" };
-    const libcxx_root = b.pathJoin(&.{ zig_lib, "libcxx" });
-    const libcxxabi_root = b.pathJoin(&.{ zig_lib, "libcxxabi" });
-    const libunwind_root = b.pathJoin(&.{ zig_lib, "libunwind" });
-    const cxx_headers = [_][]const u8{
-        b.pathJoin(&.{ libcxx_root, "include" }),
-        b.pathJoin(&.{ libcxxabi_root, "include" }),
-        b.pathJoin(&.{ libunwind_root, "include" }),
-    };
-    const cxx_mod = b.createModule(.{
+    addCxxAndBrowser(b, .{
         .target = user_target,
         .optimize = user_optimize,
+        .zig_lib = zig_lib,
+        .musl_headers = &musl_headers,
+        .musl_lib = musl_lib,
+        .pulp = pulp_mod,
+        .libpeel = libpeel_mod,
+        .arch_flags = &.{ "-mno-red-zone", "-mno-avx" },
         .red_zone = false,
-        .pic = false,
-        .stack_protector = false,
-        .stack_check = false,
-        .sanitize_c = false,
-        .single_threaded = false,
-        .unwind_tables = .sync,
+        .linker_script = "userland/libs/musl-orange/program.ld",
+        .sysroot = "build/wpe/sysroot",
+        .browser = wpe_probes,
+        .symbols = wpe_symbols,
+        .install = b.getInstallStep(),
+        .install_dir = "bin",
     });
-    for (cxx_headers) |dir| cxx_mod.addIncludePath(.{ .cwd_relative = dir });
-    for (musl_headers) |dir| cxx_mod.addSystemIncludePath(.{ .cwd_relative = dir });
-    cxx_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ libcxx_root, "src" }) });
-    const libcxx_sources = collectSources(b, b.pathJoin(&.{ libcxx_root, "src" }), ".cpp", &libcxx_skipped) catch |e| std.debug.panic("libc++ sources: {s}", .{@errorName(e)});
-    cxx_mod.addCSourceFiles(.{
-        .root = .{ .cwd_relative = b.pathJoin(&.{ libcxx_root, "src" }) },
-        .files = libcxx_sources,
-        .flags = &(cxx_common ++ cxx_config ++ [_][]const u8{ "-std=c++23", "-D_LIBCPP_BUILDING_LIBRARY", "-DLIBCXX_BUILDING_LIBCXXABI", "-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES", "-w" }),
-    });
-    const libcxxabi_sources = collectSources(b, b.pathJoin(&.{ libcxxabi_root, "src" }), ".cpp", &libcxxabi_skipped) catch |e| std.debug.panic("libc++abi sources: {s}", .{@errorName(e)});
-    cxx_mod.addCSourceFiles(.{
-        .root = .{ .cwd_relative = b.pathJoin(&.{ libcxxabi_root, "src" }) },
-        .files = libcxxabi_sources,
-        .flags = &(cxx_common ++ cxx_config ++ [_][]const u8{ "-std=c++23", "-D_LIBCXXABI_BUILDING_LIBRARY", "-D_LIBCPP_BUILDING_LIBRARY", "-DHAS_THREAD_LOCAL", "-w" }),
-    });
-    const cxx_lib = b.addLibrary(.{ .linkage = .static, .name = "c++", .root_module = cxx_mod });
-
-    // libunwind is C and C++ built against musl alone (its C files must not
-    // see libc++'s wrapper headers), so it is its own library.
-    const unwind_mod = b.createModule(.{
-        .target = user_target,
-        .optimize = user_optimize,
-        .red_zone = false,
-        .pic = false,
-        .stack_protector = false,
-        .stack_check = false,
-        .sanitize_c = false,
-        .single_threaded = false,
-        .unwind_tables = .sync,
-    });
-    unwind_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "include" }) });
-    for (musl_headers) |dir| unwind_mod.addSystemIncludePath(.{ .cwd_relative = dir });
-    const unwind_flags = [_][]const u8{ "-nostdinc", "-fhosted", "-fno-stack-protector", "-mno-red-zone", "-mno-avx", "-D_LIBUNWIND_IS_NATIVE_ONLY", "-D_LIBUNWIND_DISABLE_VISIBILITY_ANNOTATIONS", "-D_GNU_SOURCE", "-fno-exceptions", "-funwind-tables", "-w" };
-    unwind_mod.addCSourceFiles(.{
-        .root = .{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "src" }) },
-        .files = &.{ "UnwindLevel1.c", "UnwindLevel1-gcc-ext.c", "gcc_personality_v0.c" },
-        .flags = &([_][]const u8{"-std=c99"} ++ unwind_flags),
-    });
-    unwind_mod.addCSourceFiles(.{
-        .root = .{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "src" }) },
-        .files = &.{"libunwind.cpp"},
-        .flags = &([_][]const u8{ "-std=c++17", "-nostdinc++", "-fno-rtti" } ++ unwind_flags),
-    });
-    unwind_mod.addCSourceFiles(.{
-        .root = .{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "src" }) },
-        .files = &.{ "UnwindRegistersSave.S", "UnwindRegistersRestore.S" },
-        .flags = &.{ "-nostdinc", "-D_LIBUNWIND_IS_NATIVE_ONLY" },
-    });
-    const unwind_lib = b.addLibrary(.{ .linkage = .static, .name = "unwind", .root_module = unwind_mod });
-
-    const cxx_programs = [_]CProgram{
-        .{ .name = "cxx-probe", .sources = &.{"userland/bin/cxx-probe/probe.cpp"} },
-    };
-    for (cxx_programs) |program| {
-        const mod = b.createModule(.{
-            .root_source_file = b.path("userland/libs/musl-orange/crt.zig"),
-            .target = user_target,
-            .optimize = user_optimize,
-            .strip = user_optimize != .Debug,
-            .red_zone = false,
-            .pic = false,
-            .stack_protector = false,
-            .stack_check = false,
-            .sanitize_c = false,
-            .single_threaded = false,
-            .unwind_tables = .sync,
-        });
-        mod.addCSourceFiles(.{
-            .files = program.sources,
-            .flags = &(cxx_common ++ cxx_config ++ [_][]const u8{ "-std=c++20", "-Wall", "-Wextra", "-Werror" }),
-        });
-        for (cxx_headers) |dir| mod.addIncludePath(.{ .cwd_relative = dir });
-        for (musl_headers) |dir| mod.addSystemIncludePath(.{ .cwd_relative = dir });
-        mod.linkLibrary(cxx_lib);
-        mod.linkLibrary(unwind_lib);
-        mod.linkLibrary(musl_lib);
-        const exe = b.addExecutable(.{ .name = program.name, .root_module = mod, .use_lld = true });
-        exe.setLinkerScript(b.path("userland/libs/musl-orange/program.ld"));
-        exe.entry = .{ .symbol_name = "_start" };
-        exe.link_eh_frame_hdr = true;
-        b.installArtifact(exe);
-    }
-
-    // ── WPE WebKit trial probes ──────────────────────────────────────────────
-    // Built like the C and C++ programs above, plus static libraries from the
-    // trial sysroot. Those were compiled for x86_64-linux-musl with the same
-    // code-generation flags (tools/wpe/bin/orange-cc) and link here against
-    // OrangeOS's musl, which has the same headers and ABI, and, for C++
-    // libraries (ICU, HarfBuzz, woff2), against the libc++ built above.
-    if (wpe_probes) {
-        const sysroot = "build/wpe/sysroot";
-        // What libWPEWebKit-2.0.so links, as static libraries.
-        const wpe_libs = [_][]const u8{
-            "WPEWebKitStatic",    "WPEPAL",       "WPESkia",      "WPExdgmime",
-            // Media (W11): GStreamer and its plugins, then FFmpeg.
-            "gstreamer-full-1.0", "opus",         "avfilter",     "avformat",
-            "avcodec",            "swresample",   "swscale",      "avutil",
-            "soup-3.0",           "gioopenssl",   "ssl",          "crypto",
-            "psl",                "nghttp2",      "epoxy",        "xkbcommon",
-            "xslt",               "xml2",         "sqlite3",      "gcrypt",
-            "gpg-error",          "tasn1",        "webpdemux",    "webpmux",
-            "webp",               "sharpyuv",     "harfbuzz-icu", "harfbuzz",
-            "fontconfig",         "expat",        "freetype",     "png16",
-            "jpeg",               "woff2dec",     "woff2common",  "brotlidec",
-            "brotlienc",          "brotlicommon", "icui18n",      "icuuc",
-            "icudata",            "gio-2.0",      "gmodule-2.0",  "gobject-2.0",
-            "ffi",                "glib-2.0",     "pcre2-8",      "z",
-        };
-        const WpeProbe = struct { name: []const u8, sources: []const []const u8, libs: []const []const u8, cxx: bool, peel: bool = false };
-        // libpeel for C (userland/libs/libpeel/c_api.zig), for the browser.
-        const peel_c_mod = b.createModule(.{
-            .root_source_file = b.path("userland/libs/libpeel/c_api.zig"),
-            .target = user_target,
-            .optimize = user_optimize,
-            .red_zone = false,
-            .pic = false,
-            .stack_protector = false,
-            .stack_check = false,
-            .sanitize_c = false,
-            .single_threaded = false,
-        });
-        peel_c_mod.addImport("pulp", pulp_mod);
-        peel_c_mod.addImport("libpeel", libpeel_mod);
-        const peel_c = b.addLibrary(.{ .linkage = .static, .name = "peel-c", .root_module = peel_c_mod });
-        const wpe_programs = [_]WpeProbe{
-            .{ .name = "glib-probe", .sources = &.{"userland/bin/glib-probe/probe.c"}, .cxx = false, .libs = &.{
-                "gio-2.0", "gmodule-2.0", "gobject-2.0", "ffi", "glib-2.0", "pcre2-8", "z",
-            } },
-            .{ .name = "wpe-libs-probe", .sources = &.{ "userland/bin/wpe-libs-probe/probe.c", "userland/bin/wpe-libs-probe/woff2.cpp" }, .cxx = true, .libs = &.{
-                "png16",      "jpeg",     "webpdemux",   "webp",      "sharpyuv",  "harfbuzz-icu", "harfbuzz",
-                "fontconfig", "expat",    "freetype",    "icui18n",   "icuuc",     "icudata",      "xslt",
-                "xml2",       "sqlite3",  "gcrypt",      "gpg-error", "tasn1",     "xkbcommon",    "epoxy",
-                "woff2enc",   "woff2dec", "woff2common", "brotlienc", "brotlidec", "brotlicommon", "glib-2.0",
-                "pcre2-8",    "z",
-            } },
-            // GStreamer with its plugins and FFmpeg (W11).
-            .{ .name = "gst-probe", .sources = &.{"userland/bin/gst-probe/probe.c"}, .cxx = false, .libs = &.{
-                "gstreamer-full-1.0", "opus",        "avfilter",    "avformat", "avcodec",  "swresample", "swscale", "avutil",
-                "gio-2.0",            "gmodule-2.0", "gobject-2.0", "ffi",      "glib-2.0", "pcre2-8",    "z",
-            } },
-            .{ .name = "https-probe", .sources = &.{"userland/bin/https-probe/probe.c"}, .cxx = false, .libs = &.{
-                "soup-3.0",     "gioopenssl", "ssl",     "crypto",      "psl",         "nghttp2", "brotlidec",
-                "brotlicommon", "sqlite3",    "gio-2.0", "gmodule-2.0", "gobject-2.0", "ffi",     "glib-2.0",
-                "pcre2-8",      "z",
-            } },
-            // WPE WebKit (W6/W7): the UI program and the two helper
-            // processes WebKit starts from /libexec/wpe-webkit-2.0, linked
-            // statically from what tools/wpe/build_deps.py wpe collects.
-            .{ .name = "wpe-render", .sources = &.{ "userland/bin/wpe-render/render.c", "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .libs = &wpe_libs },
-            .{ .name = "orange-browser", .sources = &.{ "userland/bin/orange-browser/browser.c", "userland/bin/orange-browser/peel-platform.c", "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .peel = true, .libs = &wpe_libs },
-            .{ .name = "WPEWebProcess", .sources = &.{ "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .libs = &([_][]const u8{"wpe-web-process.o"} ++ wpe_libs) },
-            .{ .name = "WPENetworkProcess", .sources = &.{ "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .libs = &([_][]const u8{"wpe-network-process.o"} ++ wpe_libs) },
-            .{ .name = "jsc-probe", .sources = &.{"userland/bin/jsc-probe/probe.c"}, .cxx = false, .libs = &.{} },
-            .{ .name = "input-probe", .sources = &.{"userland/bin/input-probe/probe.c"}, .cxx = false, .peel = true, .libs = &.{} },
-            // JavaScriptCore's own shell from the WPE build (the same
-            // JavaScriptCore and JIT the browser uses), linked here.
-            .{ .name = "jsc", .sources = &.{"userland/bin/wpe-render/unreachable.c"}, .cxx = true, .libs = &([_][]const u8{"jsc-shell.o"} ++ wpe_libs) },
-        };
-        for (wpe_programs) |program| {
-            const mod = b.createModule(.{
-                .root_source_file = b.path("userland/libs/musl-orange/crt.zig"),
-                .target = user_target,
-                .optimize = user_optimize,
-                .strip = user_optimize != .Debug and !wpe_symbols,
-                .red_zone = false,
-                .pic = false,
-                .stack_protector = false,
-                .stack_check = false,
-                .sanitize_c = false,
-                .single_threaded = false,
-                .unwind_tables = if (program.cxx) .sync else null,
-            });
-            // libc++'s headers wrap the C ones, so only C++ files may see them.
-            var cxx_includes: [cxx_headers.len][]const u8 = undefined;
-            for (cxx_headers, 0..) |dir, i| cxx_includes[i] = b.fmt("-I{s}", .{dir});
-            // The freestanding target defines no platform macro, and Khronos's
-            // eglplatform.h has a portable fallback for exactly that case.
-            const wpe_defines = [_][]const u8{"-DEGL_NO_PLATFORM_SPECIFIC_TYPES"};
-            for (program.sources) |source| {
-                if (std.mem.endsWith(u8, source, ".cpp")) {
-                    mod.addCSourceFile(.{ .file = b.path(source), .flags = b.allocator.dupe([]const u8, &(cxx_includes ++ cxx_common ++ cxx_config ++ wpe_defines ++ [_][]const u8{ "-std=c++20", "-Wall", "-Wextra", "-Werror" })) catch @panic("OOM") });
-                } else {
-                    mod.addCSourceFile(.{ .file = b.path(source), .flags = &(wpe_defines ++ [_][]const u8{ "-std=gnu11", "-nostdinc", "-fno-stack-protector", "-mno-red-zone", "-mno-avx", "-Wall", "-Wextra", "-Werror" }) });
-                }
-            }
-            for ([_][]const u8{ "include", "include/glib-2.0", "lib/glib-2.0/include", "include/harfbuzz", "include/freetype2", "include/libxml2", "include/libsoup-3.0", "include/wpe-webkit-2.0", "include/wpe-webkit-2.0/wpe-platform", "include/gstreamer-1.0" }) |dir| {
-                mod.addSystemIncludePath(b.path(b.pathJoin(&.{ sysroot, dir })));
-            }
-            for (musl_headers) |dir| mod.addSystemIncludePath(.{ .cwd_relative = dir });
-            for (program.libs) |lib| {
-                const file = if (std.mem.endsWith(u8, lib, ".o")) b.fmt("{s}/lib/{s}", .{ sysroot, lib }) else b.fmt("{s}/lib/lib{s}.a", .{ sysroot, lib });
-                mod.addObjectFile(b.path(file));
-            }
-            if (program.peel) mod.linkLibrary(peel_c);
-            if (program.cxx) {
-                mod.linkLibrary(cxx_lib);
-                mod.linkLibrary(unwind_lib);
-            }
-            mod.linkLibrary(musl_lib);
-            const exe = b.addExecutable(.{ .name = program.name, .root_module = mod, .use_lld = true });
-            exe.setLinkerScript(b.path("userland/libs/musl-orange/program.ld"));
-            exe.entry = .{ .symbol_name = "_start" };
-            if (program.cxx) exe.link_eh_frame_hdr = true;
-            b.installArtifact(exe);
-        }
-    }
 
     // ── Zest kernel ──────────────────────────────────────────────────────────
     const kernel_mod = b.createModule(.{
@@ -926,6 +690,9 @@ pub fn build(b: *std.Build) void {
         .{ .name = "random-probe", .sources = &.{"userland/bin/random-probe/probe.c"} },
         .{ .name = "signal-probe", .sources = &.{"userland/bin/signal-probe/probe.c"} },
         .{ .name = "data-probe", .sources = &.{"userland/bin/data-probe/probe.c"} },
+        .{ .name = "audio-probe", .sources = &.{"userland/bin/audio-probe/probe.c"} },
+        .{ .name = "jit-alias-probe", .sources = &.{"userland/bin/jit-alias-probe/probe.c"} },
+        .{ .name = "inet-probe", .sources = &.{"userland/bin/inet-probe/probe.c"} },
     };
     for (arm_c_programs) |program| {
         const mod = b.createModule(.{
@@ -950,6 +717,25 @@ pub fn build(b: *std.Build) void {
         exe.entry = .{ .symbol_name = "_start" };
         arm_step.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = "arm64/bin" } } }).step);
     }
+
+    // C++ and the browser (stage A5), the same recipe as on x86 above.
+    addCxxAndBrowser(b, .{
+        .target = arm_user_target,
+        .optimize = user_optimize,
+        .zig_lib = zig_lib,
+        .musl_headers = &arm_musl_headers,
+        .musl_lib = arm_musl_lib,
+        .pulp = arm_pulp_mod,
+        .libpeel = arm_libpeel_mod,
+        .arch_flags = &.{},
+        .red_zone = null,
+        .linker_script = "userland/libs/musl-orange/program-aarch64.ld",
+        .sysroot = "build/wpe-arm64/sysroot",
+        .browser = wpe_probes,
+        .symbols = wpe_symbols,
+        .install = arm_step,
+        .install_dir = "arm64/bin",
+    });
 
     // ── ISO assembly ─────────────────────────────────────────────────────────
     // Depends on the kernel artifact directly, not on the install step, so the
@@ -1008,6 +794,290 @@ pub fn build(b: *std.Build) void {
     // memory map, and ACPI's XSDT instead of the RSDT.
     const uefi = b.addSystemCommand(&.{ "sh", "scripts/run-uefi.sh" });
     b.step("uefi", "Boot the USB image under UEFI firmware").dependOn(&uefi.step);
+}
+
+/// The C++ runtime, the C++ programs and (with -Dwpe-probes) the browser,
+/// for one processor. x86-64 and Arm64 (docs/design/015, stage A5) share this
+/// recipe; only what CxxTarget holds differs.
+const CxxTarget = struct {
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    zig_lib: []const u8,
+    musl_headers: []const []const u8,
+    musl_lib: *std.Build.Step.Compile,
+    pulp: *std.Build.Module,
+    libpeel: *std.Build.Module,
+    /// Code-generation flags for this processor only.
+    arch_flags: []const []const u8,
+    red_zone: ?bool,
+    linker_script: []const u8,
+    /// What tools/wpe/build_deps.py installed for this processor.
+    sysroot: []const u8,
+    browser: bool,
+    symbols: bool,
+    install: *std.Build.Step,
+    install_dir: []const u8,
+};
+
+fn flagList(b: *std.Build, lists: []const []const []const u8) []const []const u8 {
+    return std.mem.concat(b.allocator, []const u8, lists) catch @panic("OOM");
+}
+
+const CProgram = struct { name: []const u8, sources: []const []const u8 };
+
+fn addCxxAndBrowser(b: *std.Build, t: CxxTarget) void {
+    // ── C++ standard library on musl ─────────────────────────────────────────
+    // libc++, libc++abi and libunwind (LLVM 19) from the pinned Zig
+    // toolchain, configured the way Zig configures them for a musl target
+    // (Zig replaces __config_site with -D flags). Exceptions and RTTI are on:
+    // libunwind finds each program's .eh_frame_hdr through musl's
+    // dl_iterate_phdr, which reads the program headers the kernel passes in
+    // the auxiliary vector. `-fhosted` undoes the -ffreestanding Zig adds for
+    // the freestanding target: these are hosted libraries over musl. The
+    // libc++ headers go in with -I, ahead of Zig's builtin C headers, because
+    // they wrap them (<stddef.h> and friends) with #include_next; they mark
+    // themselves as system headers.
+    const cxx_config = [_][]const u8{
+        "-D_LIBCPP_ABI_VERSION=1",
+        "-D_LIBCPP_ABI_NAMESPACE=__1",
+        "-D_LIBCPP_HAS_THREAD_API_PTHREAD",
+        "-D_LIBCPP_HAS_MUSL_LIBC",
+        "-D_LIBCPP_HAS_NO_VENDOR_AVAILABILITY_ANNOTATIONS",
+        "-D_LIBCPP_PSTL_BACKEND_SERIAL",
+        "-D_LIBCPP_HARDENING_MODE_DEFAULT=_LIBCPP_HARDENING_MODE_NONE",
+        "-D_LIBCPP_DISABLE_VISIBILITY_ANNOTATIONS",
+        "-D_LIBCXXABI_DISABLE_VISIBILITY_ANNOTATIONS",
+        "-D_LIBUNWIND_DISABLE_VISIBILITY_ANNOTATIONS",
+        // What clang's Linux driver defines for C++; musl otherwise hides
+        // POSIX declarations under a strict -std=c++NN.
+        "-D_GNU_SOURCE",
+    };
+    const cxx_common = [_][]const u8{ "-nostdinc", "-nostdinc++", "-fhosted", "-fno-stack-protector" };
+    const libcxx_root = b.pathJoin(&.{ t.zig_lib, "libcxx" });
+    const libcxxabi_root = b.pathJoin(&.{ t.zig_lib, "libcxxabi" });
+    const libunwind_root = b.pathJoin(&.{ t.zig_lib, "libunwind" });
+    const cxx_headers = [_][]const u8{
+        b.pathJoin(&.{ libcxx_root, "include" }),
+        b.pathJoin(&.{ libcxxabi_root, "include" }),
+        b.pathJoin(&.{ libunwind_root, "include" }),
+    };
+    const cxx_mod = b.createModule(.{
+        .target = t.target,
+        .optimize = t.optimize,
+        .red_zone = t.red_zone,
+        .pic = false,
+        .stack_protector = false,
+        .stack_check = false,
+        .sanitize_c = false,
+        .single_threaded = false,
+        .unwind_tables = .sync,
+    });
+    for (cxx_headers) |dir| cxx_mod.addIncludePath(.{ .cwd_relative = dir });
+    for (t.musl_headers) |dir| cxx_mod.addSystemIncludePath(.{ .cwd_relative = dir });
+    cxx_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ libcxx_root, "src" }) });
+    const libcxx_sources = collectSources(b, b.pathJoin(&.{ libcxx_root, "src" }), ".cpp", &libcxx_skipped) catch |e| std.debug.panic("libc++ sources: {s}", .{@errorName(e)});
+    cxx_mod.addCSourceFiles(.{
+        .root = .{ .cwd_relative = b.pathJoin(&.{ libcxx_root, "src" }) },
+        .files = libcxx_sources,
+        .flags = flagList(b, &.{ &cxx_common, t.arch_flags, &cxx_config, &.{ "-std=c++23", "-D_LIBCPP_BUILDING_LIBRARY", "-DLIBCXX_BUILDING_LIBCXXABI", "-D_LIBCPP_REMOVE_TRANSITIVE_INCLUDES", "-w" } }),
+    });
+    const libcxxabi_sources = collectSources(b, b.pathJoin(&.{ libcxxabi_root, "src" }), ".cpp", &libcxxabi_skipped) catch |e| std.debug.panic("libc++abi sources: {s}", .{@errorName(e)});
+    cxx_mod.addCSourceFiles(.{
+        .root = .{ .cwd_relative = b.pathJoin(&.{ libcxxabi_root, "src" }) },
+        .files = libcxxabi_sources,
+        .flags = flagList(b, &.{ &cxx_common, t.arch_flags, &cxx_config, &.{ "-std=c++23", "-D_LIBCXXABI_BUILDING_LIBRARY", "-D_LIBCPP_BUILDING_LIBRARY", "-DHAS_THREAD_LOCAL", "-w" } }),
+    });
+    const cxx_lib = b.addLibrary(.{ .linkage = .static, .name = "c++", .root_module = cxx_mod });
+
+    // libunwind is C and C++ built against musl alone (its C files must not
+    // see libc++'s wrapper headers), so it is its own library.
+    const unwind_mod = b.createModule(.{
+        .target = t.target,
+        .optimize = t.optimize,
+        .red_zone = t.red_zone,
+        .pic = false,
+        .stack_protector = false,
+        .stack_check = false,
+        .sanitize_c = false,
+        .single_threaded = false,
+        .unwind_tables = .sync,
+    });
+    unwind_mod.addIncludePath(.{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "include" }) });
+    for (t.musl_headers) |dir| unwind_mod.addSystemIncludePath(.{ .cwd_relative = dir });
+    const unwind_flags = [_][]const u8{ "-nostdinc", "-fhosted", "-fno-stack-protector", "-D_LIBUNWIND_IS_NATIVE_ONLY", "-D_LIBUNWIND_DISABLE_VISIBILITY_ANNOTATIONS", "-D_GNU_SOURCE", "-fno-exceptions", "-funwind-tables", "-w" };
+    unwind_mod.addCSourceFiles(.{
+        .root = .{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "src" }) },
+        .files = &.{ "UnwindLevel1.c", "UnwindLevel1-gcc-ext.c", "gcc_personality_v0.c" },
+        .flags = flagList(b, &.{ &.{"-std=c99"}, t.arch_flags, &unwind_flags }),
+    });
+    unwind_mod.addCSourceFiles(.{
+        .root = .{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "src" }) },
+        .files = &.{"libunwind.cpp"},
+        .flags = flagList(b, &.{ &.{ "-std=c++17", "-nostdinc++", "-fno-rtti" }, t.arch_flags, &unwind_flags }),
+    });
+    unwind_mod.addCSourceFiles(.{
+        .root = .{ .cwd_relative = b.pathJoin(&.{ libunwind_root, "src" }) },
+        .files = &.{ "UnwindRegistersSave.S", "UnwindRegistersRestore.S" },
+        .flags = &.{ "-nostdinc", "-D_LIBUNWIND_IS_NATIVE_ONLY" },
+    });
+    const unwind_lib = b.addLibrary(.{ .linkage = .static, .name = "unwind", .root_module = unwind_mod });
+
+    const cxx_programs = [_]CProgram{
+        .{ .name = "cxx-probe", .sources = &.{"userland/bin/cxx-probe/probe.cpp"} },
+    };
+    for (cxx_programs) |program| {
+        const mod = b.createModule(.{
+            .root_source_file = b.path("userland/libs/musl-orange/crt.zig"),
+            .target = t.target,
+            .optimize = t.optimize,
+            .strip = t.optimize != .Debug,
+            .red_zone = t.red_zone,
+            .pic = false,
+            .stack_protector = false,
+            .stack_check = false,
+            .sanitize_c = false,
+            .single_threaded = false,
+            .unwind_tables = .sync,
+        });
+        mod.addCSourceFiles(.{
+            .files = program.sources,
+            .flags = flagList(b, &.{ &cxx_common, t.arch_flags, &cxx_config, &.{ "-std=c++20", "-Wall", "-Wextra", "-Werror" } }),
+        });
+        for (cxx_headers) |dir| mod.addIncludePath(.{ .cwd_relative = dir });
+        for (t.musl_headers) |dir| mod.addSystemIncludePath(.{ .cwd_relative = dir });
+        mod.linkLibrary(cxx_lib);
+        mod.linkLibrary(unwind_lib);
+        mod.linkLibrary(t.musl_lib);
+        const exe = b.addExecutable(.{ .name = program.name, .root_module = mod, .use_lld = true });
+        exe.setLinkerScript(b.path(t.linker_script));
+        exe.entry = .{ .symbol_name = "_start" };
+        exe.link_eh_frame_hdr = true;
+        t.install.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = t.install_dir } } }).step);
+    }
+
+    // ── WPE WebKit trial probes ──────────────────────────────────────────────
+    // Built like the C and C++ programs above, plus static libraries from the
+    // trial sysroot. Those were compiled for the same processor with the same
+    // code-generation flags (tools/wpe/bin/orange-cc) and link here against
+    // OrangeOS's musl, which has the same headers and ABI, and, for C++
+    // libraries (ICU, HarfBuzz, woff2), against the libc++ built above.
+    if (t.browser) {
+        const sysroot = t.sysroot;
+        // What libWPEWebKit-2.0.so links, as static libraries.
+        const wpe_libs = [_][]const u8{
+            "WPEWebKitStatic",    "WPEPAL",       "WPESkia",      "WPExdgmime",
+            // Media (W11): GStreamer and its plugins, then FFmpeg.
+            "gstreamer-full-1.0", "opus",         "avfilter",     "avformat",
+            "avcodec",            "swresample",   "swscale",      "avutil",
+            "soup-3.0",           "gioopenssl",   "ssl",          "crypto",
+            "psl",                "nghttp2",      "epoxy",        "xkbcommon",
+            "xslt",               "xml2",         "sqlite3",      "gcrypt",
+            "gpg-error",          "tasn1",        "webpdemux",    "webpmux",
+            "webp",               "sharpyuv",     "harfbuzz-icu", "harfbuzz",
+            "fontconfig",         "expat",        "freetype",     "png16",
+            "jpeg",               "woff2dec",     "woff2common",  "brotlidec",
+            "brotlienc",          "brotlicommon", "icui18n",      "icuuc",
+            "icudata",            "gio-2.0",      "gmodule-2.0",  "gobject-2.0",
+            "ffi",                "glib-2.0",     "pcre2-8",      "z",
+        };
+        const WpeProbe = struct { name: []const u8, sources: []const []const u8, libs: []const []const u8, cxx: bool, peel: bool = false };
+        // libpeel for C (userland/libs/libpeel/c_api.zig), for the browser.
+        const peel_c_mod = b.createModule(.{
+            .root_source_file = b.path("userland/libs/libpeel/c_api.zig"),
+            .target = t.target,
+            .optimize = t.optimize,
+            .red_zone = t.red_zone,
+            .pic = false,
+            .stack_protector = false,
+            .stack_check = false,
+            .sanitize_c = false,
+            .single_threaded = false,
+        });
+        peel_c_mod.addImport("pulp", t.pulp);
+        peel_c_mod.addImport("libpeel", t.libpeel);
+        const peel_c = b.addLibrary(.{ .linkage = .static, .name = "peel-c", .root_module = peel_c_mod });
+        const wpe_programs = [_]WpeProbe{
+            .{ .name = "glib-probe", .sources = &.{"userland/bin/glib-probe/probe.c"}, .cxx = false, .libs = &.{
+                "gio-2.0", "gmodule-2.0", "gobject-2.0", "ffi", "glib-2.0", "pcre2-8", "z",
+            } },
+            .{ .name = "wpe-libs-probe", .sources = &.{ "userland/bin/wpe-libs-probe/probe.c", "userland/bin/wpe-libs-probe/woff2.cpp" }, .cxx = true, .libs = &.{
+                "png16",      "jpeg",     "webpdemux",   "webp",      "sharpyuv",  "harfbuzz-icu", "harfbuzz",
+                "fontconfig", "expat",    "freetype",    "icui18n",   "icuuc",     "icudata",      "xslt",
+                "xml2",       "sqlite3",  "gcrypt",      "gpg-error", "tasn1",     "xkbcommon",    "epoxy",
+                "woff2enc",   "woff2dec", "woff2common", "brotlienc", "brotlidec", "brotlicommon", "glib-2.0",
+                "pcre2-8",    "z",
+            } },
+            // GStreamer with its plugins and FFmpeg (W11).
+            .{ .name = "gst-probe", .sources = &.{"userland/bin/gst-probe/probe.c"}, .cxx = false, .libs = &.{
+                "gstreamer-full-1.0", "opus",        "avfilter",    "avformat", "avcodec",  "swresample", "swscale", "avutil",
+                "gio-2.0",            "gmodule-2.0", "gobject-2.0", "ffi",      "glib-2.0", "pcre2-8",    "z",
+            } },
+            .{ .name = "https-probe", .sources = &.{"userland/bin/https-probe/probe.c"}, .cxx = false, .libs = &.{
+                "soup-3.0",     "gioopenssl", "ssl",     "crypto",      "psl",         "nghttp2", "brotlidec",
+                "brotlicommon", "sqlite3",    "gio-2.0", "gmodule-2.0", "gobject-2.0", "ffi",     "glib-2.0",
+                "pcre2-8",      "z",
+            } },
+            // WPE WebKit (W6/W7): the UI program and the two helper
+            // processes WebKit starts from /libexec/wpe-webkit-2.0, linked
+            // statically from what tools/wpe/build_deps.py wpe collects.
+            .{ .name = "wpe-render", .sources = &.{ "userland/bin/wpe-render/render.c", "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .libs = &wpe_libs },
+            .{ .name = "orange-browser", .sources = &.{ "userland/bin/orange-browser/browser.c", "userland/bin/orange-browser/peel-platform.c", "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .peel = true, .libs = &wpe_libs },
+            .{ .name = "WPEWebProcess", .sources = &.{ "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .libs = &([_][]const u8{"wpe-web-process.o"} ++ wpe_libs) },
+            .{ .name = "WPENetworkProcess", .sources = &.{ "userland/bin/wpe-render/tls-init.c", "userland/bin/wpe-render/unreachable.c" }, .cxx = true, .libs = &([_][]const u8{"wpe-network-process.o"} ++ wpe_libs) },
+            .{ .name = "jsc-probe", .sources = &.{"userland/bin/jsc-probe/probe.c"}, .cxx = false, .libs = &.{} },
+            .{ .name = "input-probe", .sources = &.{"userland/bin/input-probe/probe.c"}, .cxx = false, .peel = true, .libs = &.{} },
+            // JavaScriptCore's own shell from the WPE build (the same
+            // JavaScriptCore and JIT the browser uses), linked here.
+            .{ .name = "jsc", .sources = &.{"userland/bin/wpe-render/unreachable.c"}, .cxx = true, .libs = &([_][]const u8{"jsc-shell.o"} ++ wpe_libs) },
+        };
+        for (wpe_programs) |program| {
+            const mod = b.createModule(.{
+                .root_source_file = b.path("userland/libs/musl-orange/crt.zig"),
+                .target = t.target,
+                .optimize = t.optimize,
+                .strip = t.optimize != .Debug and !t.symbols,
+                .red_zone = t.red_zone,
+                .pic = false,
+                .stack_protector = false,
+                .stack_check = false,
+                .sanitize_c = false,
+                .single_threaded = false,
+                .unwind_tables = if (program.cxx) .sync else null,
+            });
+            // libc++'s headers wrap the C ones, so only C++ files may see them.
+            var cxx_includes: [cxx_headers.len][]const u8 = undefined;
+            for (cxx_headers, 0..) |dir, i| cxx_includes[i] = b.fmt("-I{s}", .{dir});
+            // The freestanding target defines no platform macro, and Khronos's
+            // eglplatform.h has a portable fallback for exactly that case.
+            const wpe_defines = [_][]const u8{"-DEGL_NO_PLATFORM_SPECIFIC_TYPES"};
+            for (program.sources) |source| {
+                if (std.mem.endsWith(u8, source, ".cpp")) {
+                    mod.addCSourceFile(.{ .file = b.path(source), .flags = flagList(b, &.{ &cxx_includes, &cxx_common, t.arch_flags, &cxx_config, &wpe_defines, &.{ "-std=c++20", "-Wall", "-Wextra", "-Werror" } }) });
+                } else {
+                    mod.addCSourceFile(.{ .file = b.path(source), .flags = flagList(b, &.{ &wpe_defines, t.arch_flags, &.{ "-std=gnu11", "-nostdinc", "-fno-stack-protector", "-Wall", "-Wextra", "-Werror" } }) });
+                }
+            }
+            for ([_][]const u8{ "include", "include/glib-2.0", "lib/glib-2.0/include", "include/harfbuzz", "include/freetype2", "include/libxml2", "include/libsoup-3.0", "include/wpe-webkit-2.0", "include/wpe-webkit-2.0/wpe-platform", "include/gstreamer-1.0" }) |dir| {
+                mod.addSystemIncludePath(b.path(b.pathJoin(&.{ sysroot, dir })));
+            }
+            for (t.musl_headers) |dir| mod.addSystemIncludePath(.{ .cwd_relative = dir });
+            for (program.libs) |lib| {
+                const file = if (std.mem.endsWith(u8, lib, ".o")) b.fmt("{s}/lib/{s}", .{ sysroot, lib }) else b.fmt("{s}/lib/lib{s}.a", .{ sysroot, lib });
+                mod.addObjectFile(b.path(file));
+            }
+            if (program.peel) mod.linkLibrary(peel_c);
+            if (program.cxx) {
+                mod.linkLibrary(cxx_lib);
+                mod.linkLibrary(unwind_lib);
+            }
+            mod.linkLibrary(t.musl_lib);
+            const exe = b.addExecutable(.{ .name = program.name, .root_module = mod, .use_lld = true });
+            exe.setLinkerScript(b.path(t.linker_script));
+            exe.entry = .{ .symbol_name = "_start" };
+            if (program.cxx) exe.link_eh_frame_hdr = true;
+            t.install.dependOn(&b.addInstallArtifact(exe, .{ .dest_dir = .{ .override = .{ .custom = t.install_dir } } }).step);
+        }
+    }
 }
 
 const MuslSources = struct { c: []const []const u8, asm_files: []const []const u8 };

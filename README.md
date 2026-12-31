@@ -357,16 +357,16 @@ for both processors (`kernel/arch/arch.zig` is the wall between them), and
 the Arm system boots to the same desktop with every app:
 
 ```sh
-zig build arm               # kernel and 61 programs for Arm64
+zig build arm               # kernel and 65 programs for Arm64
 scripts/mkdisk-arm.sh       # build/arm64-disk.img and the data disk
 scripts/run-arm.sh          # the desktop, native on an Arm host
 python3 tools/arm_smoke.py  # kernel, programs, devices, natively and emulated
 ```
 
 The PC's desktop suites run on it unchanged (`ORANGE_ARCH=arm64 python3
-tools/desktop_smoke.py`, after `zig build arm -Ddesktop-profile`). Not yet on
-Arm: the browser, sound, and the Mac hardware bridge. The plan, the numbers
-and the limits are in [015](docs/design/015-arm64-native.md).
+tools/desktop_smoke.py`, after `zig build arm -Ddesktop-profile`). Sound
+works there too. Not yet on Arm: the browser and the Mac hardware bridge. The
+plan, the numbers and the limits are in [015](docs/design/015-arm64-native.md).
 
 Userland defaults to `ReleaseSafe` when the kernel is built in Debug mode,
 so software graphics remain responsive while retaining bounds checks. Use

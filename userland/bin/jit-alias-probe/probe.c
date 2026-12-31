@@ -42,12 +42,32 @@ static _Atomic uint32_t phase;
 static _Atomic uint32_t seen;
 static _Atomic int failed;
 
+/* Return `value` from the code at `offset` in the pool, written through the
+ * writable alias. */
+#ifdef __aarch64__
+/* movz w0, low; movk w0, high, lsl 16; ret. Arm keeps instruction and data
+ * caches apart, so new code is cleaned and invalidated by the address it
+ * runs at, as JSC's cacheFlush does. */
+static void emit(size_t offset, uint32_t value)
+{
+	uint32_t code[3] = { 0x52800000 | (value & 0xFFFF) << 5, 0x72A00000 | (value >> 16) << 5, 0xD65F03C0 };
+	memcpy(write_base + offset, code, sizeof code);
+	__builtin___clear_cache((char *)exec_base + offset, (char *)exec_base + offset + sizeof code);
+}
+
+/* The thread that runs new code discards instructions it already fetched
+ * (Arm ARM B2.2.5). */
+static void serialize(void)
+{
+	__asm__ volatile("isb" : : : "memory");
+}
+#else
 /* mov eax, imm32; ret */
-static void emit(uint8_t *code, uint32_t value)
+static void emit(size_t offset, uint32_t value)
 {
 	uint8_t bytes[6] = { 0xB8, 0, 0, 0, 0, 0xC3 };
 	memcpy(bytes + 1, &value, 4);
-	memcpy(code, bytes, sizeof bytes);
+	memcpy(write_base + offset, bytes, sizeof bytes);
 }
 
 /* Cross-modifying code: the thread that runs new code serializes after it
@@ -57,6 +77,7 @@ static void serialize(void)
 	uint32_t a = 0, b, c = 0, d;
 	__asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d) : : "memory");
 }
+#endif
 
 static void *runner(void *unused)
 {
@@ -101,10 +122,10 @@ int main(void)
 	CHECK(close(fd) == 0, "close the memfd; the mappings keep it");
 
 	/* Code written through one alias runs through the other. */
-	emit(write_base + 8 * PAGE, 42);
+	emit(8 * PAGE, 42);
 	function run = (function)(void *)(exec_base + 8 * PAGE);
 	CHECK(run() == 42, "code written read/write runs read/execute");
-	emit(write_base + size - PAGE, 7);
+	emit(size - PAGE, 7);
 	CHECK(((function)(void *)(exec_base + size - PAGE))() == 7, "the last pool page");
 
 	/* W^X is unchanged: neither alias may become writable+executable, and
@@ -121,7 +142,7 @@ int main(void)
 	atomic_store(&phase, 0);
 	CHECK(pthread_create(&thread, NULL, runner, NULL) == 0, "runner thread");
 	for (uint32_t round = 1; round <= ROUNDS; round++) {
-		emit(write_base + 8 * PAGE, round);
+		emit(8 * PAGE, round);
 		atomic_store(&phase, round);
 		while (atomic_load(&seen) != round && !atomic_load(&failed))
 			sched_yield();

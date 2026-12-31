@@ -169,7 +169,8 @@ fn check(path: []const u8, rounds: usize, together: usize, expected: i64, label:
 
 /// The runtime checks for the Arm64 system (docs/design/015, stage A2): the
 /// programs that exist on Arm so far: the Zig ones and the C ones on musl.
-/// C++, the JIT and the network join as their stages arrive.
+/// C++ and the JIT's memory; with -Dwpe-probes, the browser's libraries,
+/// JavaScriptCore, HTTPS and a WebKit render too.
 fn armRuntime() void {
     check("/bin/vm-probe", 3, 1, 0, "repeated VM processes");
     check("/bin/fault-null", 1, 1, 142, "a null access ends only its program");
@@ -199,6 +200,9 @@ fn armRuntime() void {
     check("/bin/shm-probe", 1, 1, 0, "shared memory and file mappings");
     check("/bin/random-probe", 1, 1, 0, "randomness and device files");
     check("/bin/signal-probe", 1, 1, 0, "POSIX signals");
+    check("/bin/jit-alias-probe", 1, 1, 0, "JIT memory: code written and run through two mappings");
+    check("/bin/cxx-probe", 1, 1, 0, "C++ program on libc++");
+    if (pulp.wpe_probes) wpeProbes();
     pulp.puts("runtime: PASS all Arm64 checks\n");
 }
 

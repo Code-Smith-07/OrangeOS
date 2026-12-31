@@ -5,6 +5,8 @@
 #   ORANGE_ARM_ACCEL=tcg ...      force emulation (any host)
 #   ORANGE_ARM_DISPLAY=none ...   no window (tests)
 #   ORANGE_VM_CPUS=4 ...          processors (default 4)
+#   ORANGE_VM_MEMORY=3072 ...     megabytes (default 3072, as the PC machine:
+#                                 the browser needs them)
 #
 # On an Apple Silicon Mac the processor is not emulated: Apple's Hypervisor
 # runs the guest's Arm instructions directly, the way Parallels runs the Arm
@@ -48,6 +50,8 @@ if [ -z "$DISPLAY_ARG" ]; then
         # is hidden. QEMU runs from a small app bundle that keeps the
         # entitlement Apple's Hypervisor requires.
         DISPLAY_ARG=cocoa,show-cursor=off,full-screen=on,zoom-to-fit=on,zoom-interpolation=on
+        # Sound through the Mac's output (the guest's /dev/audio).
+        set -- -audiodev coreaudio,id=snd0 -device virtio-sound-device,audiodev=snd0 "$@"
         PREVIEW="build/OrangeOS Arm Preview.app/Contents/MacOS/orange-qemu"
         [ -x "$PREVIEW" ] || sh host/macos/bundle-preview.sh arm64 >/dev/null
         firmware="$(dirname "$(dirname "$(readlink -f "$(command -v qemu-system-aarch64)" 2>/dev/null || command -v qemu-system-aarch64)")")/share/qemu"
@@ -63,7 +67,7 @@ fi
 echo "run-arm: $ACCEL, $CPU processor model" >&2
 exec "$QEMU" \
     -M virt,gic-version=3 -accel "$ACCEL" -cpu "$CPU" \
-    -smp "${ORANGE_VM_CPUS:-4}" -m "${ORANGE_VM_MEMORY:-1024}" \
+    -smp "${ORANGE_VM_CPUS:-4}" -m "${ORANGE_VM_MEMORY:-3072}" \
     -global virtio-mmio.force-legacy=false -device virtio-gpu-device \
     -display "$DISPLAY_ARG" -serial stdio \
     -drive id=disk0,file="$DISK",format=raw,if=none,snapshot=$SNAPSHOT \

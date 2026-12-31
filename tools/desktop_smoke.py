@@ -58,10 +58,19 @@ def machine(disk_path=None):
 
 def arm_devices(extra_args):
     """On Arm, a disk the tests attach as a PC IDE drive becomes a virtio
-    disk; everything else passes through unchanged."""
+    disk, and the PC's HD Audio card a virtio sound card; everything else
+    passes through unchanged."""
     if os.environ.get("ORANGE_ARCH", "x86_64") != "arm64":
         return list(extra_args)
-    return [re.sub(r"^ide-hd,drive=([^,]+),bus=ahci\.\d+$", r"virtio-blk-device,drive=\1", a) for a in extra_args]
+    out = []
+    for a in extra_args:
+        if a == "intel-hda":
+            out.pop()  # its "-device"
+            continue
+        a = re.sub(r"^ide-hd,drive=([^,]+),bus=ahci\.\d+$", r"virtio-blk-device,drive=\1", a)
+        a = re.sub(r"^hda-output,audiodev=(.+)$", r"virtio-sound-device,audiodev=\1", a)
+        out.append(a)
+    return out
 
 
 def system_image():

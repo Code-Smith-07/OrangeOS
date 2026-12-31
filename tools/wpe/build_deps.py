@@ -11,6 +11,10 @@ Zig's clang targeting x86_64-linux-musl with the code-generation flags
 build.zig uses for OrangeOS C programs. Programs that use these libraries
 are linked by build.zig against OrangeOS's own musl (-Dwpe-probes).
 
+ORANGE_WPE_ARCH=aarch64 builds the same libraries for the Arm64 system
+(docs/design/015, stage A5) into build/wpe-arm64; sources, the Python
+tools and the Mac-side helpers stay shared in build/wpe.
+
 Host tools (meson, ninja, cmake, pkg-config) come from build/wpe/venv;
 see tools/wpe/setup_host.sh.
 """
@@ -23,24 +27,30 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 TOOLS = os.path.join(ROOT, "tools", "wpe")
-WORK = os.path.join(ROOT, "build", "wpe")
-SOURCES = os.path.join(WORK, "sources")
+ARCH = os.environ.get("ORANGE_WPE_ARCH", "x86_64")
+if ARCH not in ("x86_64", "aarch64"):
+    sys.exit("ORANGE_WPE_ARCH must be x86_64 or aarch64")
+SHARED = os.path.join(ROOT, "build", "wpe")
+WORK = SHARED if ARCH == "x86_64" else os.path.join(ROOT, "build", "wpe-arm64")
+SOURCES = os.path.join(SHARED, "sources")
 SRC = os.path.join(WORK, "src")
 OBJ = os.path.join(WORK, "obj")
 SYSROOT = os.path.join(WORK, "sysroot")
 # Tools built for the Mac itself (bison), kept out of the system.
-HOST_TOOLS = os.path.join(WORK, "host")
+HOST_TOOLS = os.path.join(SHARED, "host")
 # Run-time files that belong on the OrangeOS disk (/etc/fonts, /share/...),
 # as opposed to headers and libraries for linking.
 ROOTFS = os.path.join(WORK, "rootfs")
-VENV_BIN = os.path.join(WORK, "venv", "bin")
+VENV_BIN = os.path.join(SHARED, "venv", "bin")
 BIN = os.path.join(TOOLS, "bin")
 
 CC = os.path.join(BIN, "orange-cc")
 CXX = os.path.join(BIN, "orange-c++")
 AR = os.path.join(BIN, "orange-ar")
 RANLIB = os.path.join(BIN, "orange-ranlib")
-HOST = "x86_64-linux-musl"
+HOST = f"{ARCH}-linux-musl"
+# The names other build systems use for the same processor.
+OPENSSL_TARGET = {"x86_64": "linux-x86_64", "aarch64": "linux-aarch64"}[ARCH]
 CFLAGS = "-O2 -g0"
 
 
@@ -54,6 +64,7 @@ def environment():
     env["PATH"] = os.pathsep.join([os.path.join(HOST_TOOLS, "bin"), VENV_BIN, env["PATH"]])
     env["PKG_CONFIG_LIBDIR"] = os.path.join(SYSROOT, "lib", "pkgconfig")
     env.pop("PKG_CONFIG_PATH", None)
+    env["ORANGE_WPE_ARCH"] = ARCH  # read by tools/wpe/bin/orange-flags.sh
     env.update(CC=CC, CXX=CXX, AR=AR, RANLIB=RANLIB, CFLAGS=CFLAGS, CXXFLAGS=CFLAGS,
                CPPFLAGS=f"-I{SYSROOT}/include", LDFLAGS=f"-L{SYSROOT}/lib")
     return env
@@ -78,7 +89,8 @@ def unpack(entry, as_name=None):
     `as_name` unpacks under another name (a host build of a target library)."""
     subprocess.run([sys.executable, os.path.join(TOOLS, "fetch.py"), entry["name"]], check=True)
     tarball = os.path.join(SOURCES, os.path.basename(entry["url"]))
-    stage = os.path.join(WORK, "unpack")
+    # Its own staging directory: independent packages may build side by side.
+    stage = os.path.join(WORK, "unpack-" + (as_name or entry["name"]))
     shutil.rmtree(stage, ignore_errors=True)
     os.makedirs(stage)
     subprocess.run(["tar", "-xf", tarball, "-C", stage], check=True)
@@ -104,14 +116,17 @@ def configured(template):
     with open(os.path.join(TOOLS, template)) as f:
         text = f.read()
     text = text.replace("@BIN@", BIN).replace("@VENV_BIN@", VENV_BIN).replace("@SYSROOT@", SYSROOT)
-    with open(path, "w") as f:
+    # Replaced whole, so a build running alongside never reads half a file.
+    part = f"{path}.{os.getpid()}"
+    with open(part, "w") as f:
         f.write(text)
+    os.replace(part, path)
     return path
 
 
 def cross_file():
     """Meson's description of the OrangeOS target."""
-    return configured("orangeos-x86_64.ini.in")
+    return configured(f"orangeos-{ARCH}.ini.in")
 
 
 # ── Recipes ─────────────────────────────────────────────────────────────────
@@ -163,7 +178,7 @@ def meson(src, name, env, *options, staged=False):
 def cmake(src, name, env, *options):
     build = fresh_build_dir(name)
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja",
-         f"-DCMAKE_TOOLCHAIN_FILE={configured('orangeos-x86_64.cmake.in')}",
+         f"-DCMAKE_TOOLCHAIN_FILE={configured(f'orangeos-{ARCH}.cmake.in')}",
          f"-DCMAKE_INSTALL_PREFIX={SYSROOT}", "-DCMAKE_INSTALL_LIBDIR=lib",
          "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=OFF",
          "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", *options], ROOT, env)
@@ -246,10 +261,12 @@ def build_libpng(src, env):
 
 
 def build_libjpeg_turbo(src, env):
-    # The SIMD code needs NASM, which is not on the host; the C paths are
-    # complete, only slower. Recorded in docs/design/012.
+    # x86: the SIMD code needs NASM, which is not on the host; the C paths
+    # are complete, only slower. Recorded in docs/design/012. Arm: the NEON
+    # code is ordinary assembly and intrinsics the compiler takes.
+    simd = "ON" if ARCH == "aarch64" else "OFF"
     cmake(src, "libjpeg-turbo", env, "-DENABLE_SHARED=OFF", "-DENABLE_STATIC=ON",
-          "-DWITH_SIMD=OFF", "-DWITH_TURBOJPEG=OFF", "-DWITH_TOOLS=OFF", "-DWITH_TESTS=OFF")
+          f"-DWITH_SIMD={simd}", "-DWITH_TURBOJPEG=OFF", "-DWITH_TOOLS=OFF", "-DWITH_TESTS=OFF")
 
 
 def build_libwebp(src, env):
@@ -352,7 +369,7 @@ def build_sqlite(src, env):
 def build_libgpg_error(src, env):
     # The musl lock-object layout ships pre-generated for this host triple.
     build = fresh_build_dir("libgpg-error")
-    run([os.path.join(src, "configure"), "--host=x86_64-unknown-linux-musl", f"--prefix={SYSROOT}",
+    run([os.path.join(src, "configure"), f"--host={ARCH}-unknown-linux-musl", f"--prefix={SYSROOT}",
          "--disable-shared", "--enable-static", "--disable-doc", "--disable-tests",
          "--disable-nls", "--disable-languages"], build, env)
     run(["make", f"-j{os.cpu_count()}"], build, env)
@@ -463,7 +480,7 @@ def configure_wpe(src, env):
     build = os.path.join(OBJ, "wpe")
     os.makedirs(build, exist_ok=True)
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja",
-         f"-DCMAKE_TOOLCHAIN_FILE={configured('orangeos-x86_64.cmake.in')}",
+         f"-DCMAKE_TOOLCHAIN_FILE={configured(f'orangeos-{ARCH}.cmake.in')}",
          f"-DGLIB_COMPILE_RESOURCES_EXECUTABLE={os.path.join(HOST_TOOLS, 'bin', 'glib-compile-resources')}",
          *WPE_OPTIONS], ROOT, env)
     return build
@@ -473,6 +490,16 @@ def build_wpe(src, env):
     """W6: WPE WebKit from the pinned tarball with OrangeOS's patches."""
     apply_patches(src, "wpewebkit")
     build = configure_wpe(src, env)
+    compile_wpe(build, env)
+
+
+def resume_wpe(env):
+    """Go on with an interrupted (or edited) WebKit build in place, instead
+    of unpacking and compiling everything again: build_deps.py wpe-resume."""
+    compile_wpe(os.path.join(OBJ, "wpe"), env)
+
+
+def compile_wpe(build, env):
     # Only what OrangeOS links: WebKit's objects and the two entry points
     # (collect_wpe). The Linux-ABI jsc and helper executables CMake would
     # also link are not needed.
@@ -481,7 +508,10 @@ def build_wpe(src, env):
     # and the gesture handlers unreachable.c supplies, which the OrangeOS
     # program links resolve. Everything else must build.
     try:
-        run(["cmake", "--build", build, "--", "-k", "0", *WPE_TARGETS], ROOT, env)
+        # ORANGE_WPE_JOBS limits how many files compile at once; WebKit's
+        # largest take over a gigabyte of memory each.
+        jobs = ["-j", os.environ["ORANGE_WPE_JOBS"]] if "ORANGE_WPE_JOBS" in os.environ else []
+        run(["cmake", "--build", build, "--", "-k", "0", *jobs, *WPE_TARGETS], ROOT, env)
     except subprocess.CalledProcessError:
         missing = [t for t in WPE_TARGETS[1:] if not os.path.exists(os.path.join(build, t))]
         if missing:
@@ -558,7 +588,7 @@ def build_openssl(src, env):
     # trust store is /etc/ssl/cert.pem (B9). No async (it needs ucontext,
     # which musl lacks), no engines or shared objects to load.
     build = fresh_build_dir("openssl")
-    run(["perl", os.path.join(src, "Configure"), "linux-x86_64", f"--prefix={SYSROOT}",
+    run(["perl", os.path.join(src, "Configure"), OPENSSL_TARGET, f"--prefix={SYSROOT}",
          "--libdir=lib", "--openssldir=/etc/ssl", "no-shared", "no-dso", "no-async",
          "no-engine", "no-tests", "no-docs", "no-apps", f"CC={CC}", f"AR={AR}", f"RANLIB={RANLIB}"], build, env)
     run(["make", f"-j{os.cpu_count()}", "build_libs"], build, env)
@@ -610,7 +640,7 @@ def build_javascriptcore(src, env):
     build = os.path.join(OBJ, "javascriptcore")
     os.makedirs(build, exist_ok=True)
     run(["cmake", "-S", src, "-B", build, "-G", "Ninja",
-         f"-DCMAKE_TOOLCHAIN_FILE={configured('orangeos-x86_64.cmake.in')}",
+         f"-DCMAKE_TOOLCHAIN_FILE={configured(f'orangeos-{ARCH}.cmake.in')}",
          "-DCMAKE_BUILD_TYPE=Release", "-DPORT=JSCOnly", "-DENABLE_STATIC_JSC=ON",
          "-DDEVELOPER_MODE=OFF", "-DENABLE_API_TESTS=OFF", "-DUSE_LIBBACKTRACE=OFF",
          "-DENABLE_REMOTE_INSPECTOR=OFF", "-DEVENT_LOOP_TYPE=Generic",
@@ -667,16 +697,21 @@ FFMPEG_PARSERS = "h264,vp8,vp9,aac,aac_latm,opus,vorbis,mpegaudio,flac"
 
 def build_ffmpeg(src, env):
     build = fresh_build_dir("ffmpeg")
+    if ARCH == "x86_64":
+        # OrangeOS has no AVX state support yet; FFmpeg checks XGETBV
+        # before AVX anyway, so the SSE kernels are what runs.
+        arch_options = ["--arch=x86_64", "--x86asmexe=nasm", "--disable-avx512", "--disable-avx512icl"]
+    else:
+        # Arm: FFmpeg's NEON decoders are ordinary assembly the compiler
+        # takes; every Arm64 processor has NEON.
+        arch_options = ["--arch=aarch64", "--enable-neon"]
     run([os.path.join(src, "configure"), f"--prefix={SYSROOT}", "--enable-cross-compile",
-         "--target-os=linux", "--arch=x86_64", f"--cc={CC}", f"--cxx={CXX}", f"--ar={AR}",
-         f"--ranlib={RANLIB}", "--nm=/usr/bin/nm", "--x86asmexe=nasm", "--pkg-config=pkg-config",
+         "--target-os=linux", *arch_options, f"--cc={CC}", f"--cxx={CXX}", f"--ar={AR}",
+         f"--ranlib={RANLIB}", "--nm=/usr/bin/nm", "--pkg-config=pkg-config",
          "--enable-static", "--disable-shared", "--enable-pic", "--disable-programs", "--disable-doc",
          "--disable-network", "--disable-autodetect", "--disable-debug", "--disable-everything",
          "--enable-avcodec", "--enable-avformat", "--enable-avfilter", "--enable-swresample",
-         f"--enable-decoder={FFMPEG_DECODERS}", f"--enable-parser={FFMPEG_PARSERS}",
-         # OrangeOS has no AVX state support yet; FFmpeg checks XGETBV
-         # before AVX anyway, so the SSE kernels are what runs.
-         "--disable-avx512", "--disable-avx512icl"], build, env)
+         f"--enable-decoder={FFMPEG_DECODERS}", f"--enable-parser={FFMPEG_PARSERS}"], build, env)
     run(["make", f"-j{os.cpu_count()}"], build, env)
     run(["make", "install"], build, env)
 
@@ -764,7 +799,7 @@ def build_gst_orange(env):
 
 
 # Built from this repository rather than a pinned tarball.
-LOCAL_RECIPES = {"gst-orange": build_gst_orange}
+LOCAL_RECIPES = {"gst-orange": build_gst_orange, "wpe-resume": resume_wpe}
 
 RECIPES = {
     "nasm": build_nasm,
@@ -823,6 +858,11 @@ STAGES = {
 }
 
 
+# Recipes that only build tools for the Mac (into the shared build/wpe/host).
+# NASM is needed only for FFmpeg's x86 code.
+HOST_ONLY = {"bison", "nasm", "glib-host"}
+
+
 def main(argv):
     if argv[:1] == ["--stage"] and len(argv) == 2 and argv[1] in STAGES:
         names = STAGES[argv[1]]
@@ -834,6 +874,10 @@ def main(argv):
     pins = manifest()
     env = environment()
     for name in names:
+        # Mac-side tools are shared between the two builds: built once.
+        if ARCH != "x86_64" and name in HOST_ONLY:
+            print(f"== {name}: Mac tool, shared with the x86 build (skipped)", flush=True)
+            continue
         if name in LOCAL_RECIPES:
             print(f"== {name} (userland)", flush=True)
             LOCAL_RECIPES[name](env)

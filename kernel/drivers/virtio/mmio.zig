@@ -21,6 +21,7 @@ pub const ID_NET: u32 = 1;
 pub const ID_BLOCK: u32 = 2;
 pub const ID_GPU: u32 = 16;
 pub const ID_INPUT: u32 = 18;
+pub const ID_SOUND: u32 = 25;
 
 const MAGIC = 0x000;
 const VERSION = 0x004;

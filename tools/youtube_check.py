@@ -5,6 +5,9 @@ Build: zig build -Ddesktop-profile -Dwpe-probes
        ORANGE_WPE_PROBES=1 ORANGE_BROWSER_CONSOLE=1 \
        ORANGE_BROWSER_INSPECT=tools/browser-inspect/youtube.js scripts/mkdisk.sh
 
+On Arm, at native speed (docs/design/015): zig build arm and
+scripts/mkdisk-arm.sh with the same options, then ORANGE_ARCH=arm64.
+
 A report, not a pass/fail test: it needs the internet and YouTube changes.
 It opens the watch page of one video, starts it with a click on the player,
 lets it play, and reports:
@@ -49,6 +52,7 @@ def main():
 
     work = pathlib.Path(tempfile.mkdtemp(prefix="orange-youtube-"))
     recording = work / "out.wav"
+    arm = os.environ.get("ORANGE_ARCH", "x86_64") == "arm64"
     accel = "tcg"
     if args.threads == "multi":
         accel += ",thread=multi"
@@ -60,7 +64,8 @@ def main():
     if not data.exists():
         import subprocess
         subprocess.run([sys.executable, str(data.parents[1] / "tools/mkdata.py"), str(data), "--size-mib", "64"], check=True)
-    g = Guest(extra_args=("-accel", accel, "-audiodev", f"wav,id=snd0,path={recording},out.frequency=48000",
+    # The Arm machine picks its own accelerator (native where it can).
+    g = Guest(extra_args=(*(() if arm else ("-accel", accel)), "-audiodev", f"wav,id=snd0,path={recording},out.frequency=48000",
                           "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
                           "-drive", f"id=data0,file={data},format=raw,if=none", "-device", "ide-hd,drive=data0,bus=ahci.1"))
     keys = {".": "dot", ":": "shift-semicolon", "/": "slash", "-": "minus", "_": "shift-minus", "?": "shift-slash", "=": "equal", "&": "shift-7", "#": "shift-3"}
@@ -145,7 +150,9 @@ def main():
         g.close()
 
     print()
-    print(f"Machine: {os.environ.get('ORANGE_VM_CPUS', 'default')} CPUs, TCG threads {args.threads}" + (f", tb-size {args.tb_size} MB" if args.tb_size else ""))
+    from desktop_smoke import arm_accel
+    how = f"Arm64, {arm_accel()}" if arm else f"x86-64, TCG threads {args.threads}"
+    print(f"Machine: {os.environ.get('ORANGE_VM_CPUS', 'default')} CPUs, {how}" + (f", tb-size {args.tb_size} MB" if args.tb_size else ""))
     if frames:
         # The first sample includes the start of playback.
         steady = frames[1:] or frames

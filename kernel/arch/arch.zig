@@ -57,5 +57,8 @@ pub const display = if (is_arm) @import("aarch64/display.zig") else struct {
     }
 };
 pub const rtc = if (is_x86) @import("../time/rtc.zig") else @import("aarch64/rtc.zig");
+/// Processor features reported to programs (AT_HWCAP). x86 programs ask the
+/// processor themselves, with CPUID.
+pub const features = if (is_arm) @import("aarch64/features.zig") else struct {};
 /// x86 keeps its signal frame code in sched/signal.zig, where it was written.
 pub const signal = if (is_arm) @import("aarch64/signal_frame.zig") else struct {};

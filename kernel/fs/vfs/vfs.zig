@@ -17,7 +17,7 @@ const std = @import("std");
 const block = @import("../../drivers/block/block.zig");
 const citrusfs = @import("../citrusfs/citrusfs.zig");
 const tmpfs = @import("../tmpfs/tmpfs.zig");
-const hda = @import("../../drivers/audio/hda.zig");
+const sound = @import("../../drivers/audio/sound.zig");
 const random = @import("../../lib/random.zig");
 const console = @import("../../console.zig");
 const spinlock = @import("../../sync/spinlock.zig");
@@ -67,7 +67,7 @@ pub const Device = enum {
     zero,
     random,
     urandom,
-    /// Sound output: 48 kHz, 16-bit, stereo PCM (drivers/audio/hda.zig).
+    /// Sound output: 48 kHz, 16-bit, stereo PCM (drivers/audio/sound.zig).
     audio,
 
     const files = [_]Device{ .null, .zero, .random, .urandom, .audio };
@@ -93,7 +93,7 @@ pub const Node = union(enum) {
             .citrus => |c| c.inode.size,
             .tmp => |t| tmpfs.size(t),
             // For /dev/audio: the bytes queued but not yet played.
-            .device => |d| if (d == .audio) hda.queuedBytes() else 0,
+            .device => |d| if (d == .audio) sound.queuedBytes() else 0,
         };
     }
 
@@ -404,7 +404,7 @@ pub fn writeNode(node: *const Node, offset: ?u64, data: []const u8) Error!tmpfs.
             if (d == .root) break :blk Error.IsDirectory;
             if (d == .random or d == .urandom) random.mixUncredited(data);
             if (d == .audio) {
-                const n = hda.writeStream(data, false) catch |e| break :blk switch (e) {
+                const n = sound.writeStream(data, false) catch |e| break :blk switch (e) {
                     error.NoDevice => Error.NoDevice,
                     error.WouldBlock => Error.WouldBlock,
                 };
