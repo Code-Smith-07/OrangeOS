@@ -52,6 +52,95 @@ var cy: i32 = 0;
 var cur_color: u32 = FG;
 
 var shift_down: bool = false;
+var ctrl_down: bool = false;
+
+// ── Selection ───────────────────────────────────────────────────────────────
+// Dragging the mouse selects text, in reading order. Copy and Paste are in
+// the Edit menu and on Ctrl+Shift+C and Ctrl+Shift+V (Ctrl alone belongs to
+// the shell). The selection goes when the text under it moves.
+
+const SELECTED: u32 = 0x2F5D8C;
+/// Cells numbered along the rows; the end is not included.
+var select_from: i32 = 0;
+var select_to: i32 = 0;
+var selecting = false;
+var pty_handle: i64 = -1;
+
+const MENU =
+    "MEdit\n" ++
+    "I1 Copy\tCtrl+Shift+C\n" ++
+    "I2 Paste\tCtrl+Shift+V\n";
+
+fn cellAt(x: i32, y: i32) i32 {
+    const row = std.math.clamp(@divTrunc(y - PAD, CELL_H), 0, ROWS - 1);
+    // Half a cell in counts as past it, as in other text.
+    const column = std.math.clamp(@divTrunc(x - PAD + CELL_W / 2, CELL_W), 0, COLS);
+    return row * COLS + column;
+}
+
+fn isSelected(row: i32, column: i32) bool {
+    const at = row * COLS + column;
+    return at >= @min(select_from, select_to) and at < @max(select_from, select_to);
+}
+
+fn select(from: i32, to: i32) void {
+    if (from == select_from and to == select_to) return;
+    for (&dirty) |*d| d.* = true;
+    select_from = from;
+    select_to = to;
+}
+
+fn copySelected() void {
+    const from = @min(select_from, select_to);
+    const to = @max(select_from, select_to);
+    if (from == to) return;
+    var text: [@intCast(MAX_ROWS * (MAX_COLS + 1))]u8 = undefined;
+    var n: usize = 0;
+    var row = @divTrunc(from, COLS);
+    while (row <= @divTrunc(to - 1, COLS)) : (row += 1) {
+        const first = @max(0, from - row * COLS);
+        var last = @min(COLS, to - row * COLS);
+        // A row's empty end is not text.
+        while (last > first and grid[@intCast(row)][@intCast(last - 1)].ch == ' ') last -= 1;
+        var column = first;
+        while (column < last) : (column += 1) {
+            text[n] = grid[@intCast(row)][@intCast(column)].ch;
+            n += 1;
+        }
+        // A full row runs on into the next; a shorter one ended.
+        if (row < @divTrunc(to - 1, COLS) and last < COLS) {
+            text[n] = '\n';
+            n += 1;
+        }
+    }
+    _ = pulp.clipboardSet(text[0..n]);
+    if (pulp.desktop_profile) pulp.print("squeeze: copied {d} bytes\n", .{n});
+}
+
+/// Into the shell, as if typed; control characters other than a line's end
+/// and a tab are left out, so pasted text cannot send escape sequences.
+fn paste() void {
+    var piece: [512]u8 = undefined;
+    var offset: usize = 0;
+    while (offset < pulp.CLIPBOARD_MAX) {
+        const text = pulp.clipboardRead(offset, &piece);
+        if (text.len == 0) break;
+        offset += text.len;
+        var n: usize = 0;
+        for (text) |c| {
+            if ((c < 0x20 and c != '\n' and c != '\t') or c >= 0x7F) continue;
+            piece[n] = c;
+            n += 1;
+        }
+        var sent: usize = 0;
+        while (sent < n) {
+            const took = pulp.ptyWrite(pty_handle, piece[sent..n]);
+            if (took == 0) return;
+            sent += took;
+        }
+    }
+    if (pulp.desktop_profile) pulp.print("squeeze: pasted {d} bytes\n", .{offset});
+}
 
 // ── Grid ────────────────────────────────────────────────────────────────────
 
@@ -67,6 +156,7 @@ fn clearGrid() void {
 }
 
 fn scroll() void {
+    select(0, 0);
     var y: i32 = 0;
     while (y < ROWS - 1) : (y += 1) {
         grid[@intCast(y)] = grid[@intCast(y + 1)];
@@ -81,6 +171,7 @@ fn scroll() void {
 /// A new window size: show more or fewer cells. If the cursor would fall
 /// below the last row, the text moves up with it, like a shell scrolling.
 fn resizeGrid(width: i32, height: i32) void {
+    select(0, 0);
     const cols = std.math.clamp(@divTrunc(width - PAD * 2, CELL_W), MIN_COLS, MAX_COLS);
     const rows = std.math.clamp(@divTrunc(height - PAD * 2, CELL_H), MIN_ROWS, MAX_ROWS);
     if (cy >= rows) {
@@ -259,6 +350,7 @@ fn paint() void {
         var x: i32 = 0;
         while (x < COLS) : (x += 1) {
             const cell = grid[@intCast(y)][@intCast(x)];
+            if (isSelected(y, x)) win.fill(PAD + x * CELL_W, py, CELL_W, CELL_H, SELECTED);
             if (cell.ch == ' ') continue;
             drawGlyph(cell.ch, PAD + x * CELL_W, py + 3, cell.color);
         }
@@ -307,6 +399,8 @@ export fn _start() callconv(.c) noreturn {
         pulp.exit(1);
     };
     pulp.print("squeeze: window {d}, shell pid {d}\n", .{ win.id, shell });
+    pty_handle = pty;
+    win.setMenu(MENU);
 
     var out: [512]u8 = undefined;
     var msg: [256]u8 = undefined;
@@ -345,10 +439,28 @@ export fn _start() callconv(.c) noreturn {
                 }
                 continue;
             }
+            if (m.opcode == proto.Op.menu_action and m.len >= 4) {
+                switch (std.mem.readInt(u32, msg[0..4], .little)) {
+                    1 => copySelected(),
+                    2 => paste(),
+                    else => {},
+                }
+                continue;
+            }
             if (m.opcode != proto.Op.input) continue;
             if (m.len < @sizeOf(proto.Input)) continue;
 
             const ev: *align(1) const proto.Input = @ptrCast(&msg);
+            if (ev.kind == pulp.EV_MOUSE) {
+                const down = ev.code & 1 != 0;
+                if (down) {
+                    const at = cellAt(ev.x, ev.y);
+                    select(if (selecting) select_from else at, at);
+                    did_work = true;
+                }
+                selecting = down;
+                continue;
+            }
             if (ev.kind != pulp.EV_KEY) continue;
 
             const pressed = ev.value & 1 != 0;
@@ -356,7 +468,17 @@ export fn _start() callconv(.c) noreturn {
                 shift_down = pressed;
                 continue;
             }
+            if (ev.code == keymap.CTRL) {
+                ctrl_down = pressed;
+                continue;
+            }
             if (!pressed) continue;
+            if (ctrl_down and shift_down) {
+                if (ev.code == keymap.C) copySelected();
+                if (ev.code == keymap.V) paste();
+                did_work = true;
+                continue;
+            }
 
             const ch = keymap.translate(ev.code, shift_down);
             if (ch == 0) continue;

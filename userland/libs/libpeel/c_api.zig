@@ -108,6 +108,21 @@ export fn orange_peel_next_event(event: *Event, blocking: c_int) c_int {
     }
 }
 
+/// The system's clipboard: a counter that changes with it, its length, its
+/// text from an offset, and a new text for every program.
+export fn orange_clipboard_serial() u32 {
+    return pulp.clipboardState().serial;
+}
+export fn orange_clipboard_length() usize {
+    return pulp.clipboardState().len;
+}
+export fn orange_clipboard_read(offset: usize, out: [*]u8, len: usize) usize {
+    return pulp.clipboardRead(offset, out[0..len]).len;
+}
+export fn orange_clipboard_set(text: [*]const u8, len: usize) c_int {
+    return if (pulp.clipboardSet(text[0..len])) 0 else -1;
+}
+
 export fn orange_peel_close() void {
     if (window) |*w| w.destroy();
     window = null;

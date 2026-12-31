@@ -111,7 +111,7 @@ class StandInCompanion(threading.Thread):
                             break
                         payload, buf = buf[16:16 + length], buf[16 + length:]
                         out_flags, body = self.reply(method, request, payload)
-                        text = json.dumps(body, separators=(",", ":"), sort_keys=True).encode()
+                        text = body if isinstance(body, bytes) else json.dumps(body, separators=(",", ":"), sort_keys=True).encode()
                         sock.sendall(struct.pack("<4sBBHII", b"ORHB", 1, out_flags, method, request, len(text)) + text)
             except OSError:
                 pass

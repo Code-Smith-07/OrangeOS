@@ -173,6 +173,65 @@ static void orange_keymap_init(OrangeKeymap *keymap)
 	(void)keymap;
 }
 
+/* ── Clipboard ───────────────────────────────────────────────────────────── */
+
+/* The system's clipboard (userland/libs/libpeel/c_api.zig) holds text, for
+ * every program and, with the Mac companion, for the Mac. */
+guint32 orange_clipboard_serial(void);
+gsize orange_clipboard_length(void);
+gsize orange_clipboard_read(gsize offset, void *out, gsize length);
+
+struct _OrangeClipboard {
+	WPEClipboard parent;
+	guint32 seen; /* the system clipboard's counter when WebKit last heard */
+};
+
+G_DEFINE_FINAL_TYPE(OrangeClipboard, orange_clipboard, WPE_TYPE_CLIPBOARD)
+
+char *orange_clipboard_text(void)
+{
+	gsize length = orange_clipboard_length();
+	if (!length)
+		return NULL;
+	char *raw = g_malloc(length + 1);
+	length = orange_clipboard_read(0, raw, length);
+	raw[length] = 0;
+	char *text = g_utf8_make_valid(raw, (gssize)length);
+	g_free(raw);
+	return text;
+}
+
+static GBytes *clipboard_read(WPEClipboard *clipboard, const char *format)
+{
+	(void)clipboard;
+	if (!g_str_has_prefix(format, "text/plain"))
+		return NULL;
+	char *text = orange_clipboard_text();
+	return text ? g_bytes_new_take(text, strlen(text)) : NULL;
+}
+
+/* A page copied something (local), or the system's text is newer. */
+static void clipboard_changed(WPEClipboard *clipboard, GPtrArray *formats, gboolean is_local, WPEClipboardContent *content)
+{
+	WPE_CLIPBOARD_CLASS(orange_clipboard_parent_class)->changed(clipboard, formats, is_local, content);
+	if (!is_local)
+		return;
+	const char *text = content ? wpe_clipboard_content_get_text(content) : NULL;
+	orange_clipboard_set(text ? text : "", text ? strlen(text) : 0);
+	ORANGE_CLIPBOARD(clipboard)->seen = orange_clipboard_serial();
+}
+
+static void orange_clipboard_class_init(OrangeClipboardClass *klass)
+{
+	WPE_CLIPBOARD_CLASS(klass)->read = clipboard_read;
+	WPE_CLIPBOARD_CLASS(klass)->changed = clipboard_changed;
+}
+
+static void orange_clipboard_init(OrangeClipboard *clipboard)
+{
+	(void)clipboard;
+}
+
 /* ── Display ─────────────────────────────────────────────────────────────── */
 
 struct _OrangeDisplay {
@@ -180,6 +239,7 @@ struct _OrangeDisplay {
 	OrangeSurface surface;
 	void (*commit)(int x, int y, int width, int height);
 	WPEKeymap *keymap;
+	OrangeClipboard *clipboard;
 };
 
 G_DEFINE_FINAL_TYPE(OrangeDisplay, orange_display, WPE_TYPE_DISPLAY)
@@ -210,6 +270,31 @@ static WPEKeymap *display_get_keymap(WPEDisplay *display)
 	return self->keymap;
 }
 
+static WPEClipboard *display_get_clipboard(WPEDisplay *display)
+{
+	OrangeDisplay *self = ORANGE_DISPLAY(display);
+	if (!self->clipboard)
+		self->clipboard = g_object_new(ORANGE_TYPE_CLIPBOARD, "display", display, NULL);
+	return WPE_CLIPBOARD(self->clipboard);
+}
+
+void orange_clipboard_refresh(WPEDisplay *display)
+{
+	OrangeClipboard *self = ORANGE_CLIPBOARD(display_get_clipboard(display));
+	guint32 now = orange_clipboard_serial();
+	if (now == self->seen)
+		return;
+	self->seen = now;
+	GPtrArray *formats = g_ptr_array_new();
+	if (orange_clipboard_length()) {
+		g_ptr_array_add(formats, (gpointer)g_intern_static_string("text/plain"));
+		g_ptr_array_add(formats, (gpointer)g_intern_static_string("text/plain;charset=utf-8"));
+	}
+	g_ptr_array_add(formats, NULL);
+	WPE_CLIPBOARD_GET_CLASS(self)->changed(WPE_CLIPBOARD(self), formats, FALSE, NULL);
+	g_ptr_array_unref(formats);
+}
+
 /* No EGL and no DRM device: WebKit renders into shared memory. */
 static gpointer display_get_egl_display(WPEDisplay *display, GError **error)
 {
@@ -227,6 +312,7 @@ static WPEDRMDevice *display_get_drm_device(WPEDisplay *display)
 static void display_dispose(GObject *object)
 {
 	g_clear_object(&ORANGE_DISPLAY(object)->keymap);
+	g_clear_object(&ORANGE_DISPLAY(object)->clipboard);
 	G_OBJECT_CLASS(orange_display_parent_class)->dispose(object);
 }
 
@@ -238,6 +324,7 @@ static void orange_display_class_init(OrangeDisplayClass *klass)
 	display_class->create_view = display_create_view;
 	display_class->create_toplevel = display_create_toplevel;
 	display_class->get_keymap = display_get_keymap;
+	display_class->get_clipboard = display_get_clipboard;
 	display_class->get_egl_display = display_get_egl_display;
 	display_class->get_drm_device = display_get_drm_device;
 }

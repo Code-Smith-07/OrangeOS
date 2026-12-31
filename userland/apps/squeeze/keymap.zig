@@ -12,6 +12,8 @@ pub const BACKSPACE: u8 = 0x0E;
 pub const ENTER: u8 = 0x1C;
 pub const TAB: u8 = 0x0F;
 pub const ESC: u8 = 0x01;
+pub const C: u8 = 0x2E;
+pub const V: u8 = 0x2F;
 
 const unshifted = [_]u8{
     0,    0,   '1',  '2', '3',  '4', '5', '6', '7', '8', '9', '0', '-', '=', 8,   0,

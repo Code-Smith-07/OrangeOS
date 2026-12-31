@@ -24,8 +24,7 @@ const DOCUMENTS = "/data/Documents";
 
 var app: appkit.App = undefined;
 var buf: buffer.Buffer = undefined;
-var clipboard: [64 * 1024]u8 = undefined;
-var clipboard_len: usize = 0;
+var clipboard: [pulp.CLIPBOARD_MAX]u8 = undefined;
 
 var path_buf: [256]u8 = undefined;
 var path_len: usize = 0;
@@ -193,10 +192,27 @@ fn confirmSaveAs() void {
 
 // ── Editing ───────────────────────────────────────────────────────────────
 
-fn copySelection() void {
-    const r = buf.selection() orelse return;
-    clipboard_len = @min(r.end - r.start, clipboard.len);
-    @memcpy(clipboard[0..clipboard_len], buf.bytes[r.start..][0..clipboard_len]);
+fn copySelection() bool {
+    const r = buf.selection() orelse return false;
+    if (!pulp.clipboardSet(buf.bytes[r.start..r.end])) {
+        status_note = "Too much to copy at once (256 KB).";
+        status_bad = true;
+        return false;
+    }
+    if (pulp.desktop_profile) pulp.print("editor: copied {d} bytes\n", .{r.end - r.start});
+    return true;
+}
+
+/// What the editor can hold: line ends as \n, no other control characters.
+fn plain(text: []const u8) []const u8 {
+    var n: usize = 0;
+    for (text, 0..) |c, i| {
+        const kept: u8 = if (c == '\r') (if (i + 1 < text.len and text[i + 1] == '\n') continue else '\n') else c;
+        if (kept < 0x20 and kept != '\n' and kept != '\t') continue;
+        clipboard[n] = kept;
+        n += 1;
+    }
+    return clipboard[0..n];
 }
 
 fn typed(text: []const u8) void {
@@ -214,12 +230,15 @@ fn command(id: u32) void {
         2 => if (locked == null) openSaveAs(),
         3 => requestClose(),
         10 => buf.selectAll(),
-        11 => copySelection(),
-        12 => if (locked == null) {
-            copySelection();
+        11 => _ = copySelection(),
+        12 => if (locked == null and copySelection()) {
             _ = buf.deleteSelection();
         },
-        13 => typed(clipboard[0..clipboard_len]),
+        13 => {
+            const text = plain(pulp.clipboardRead(0, &clipboard));
+            typed(text);
+            if (pulp.desktop_profile) pulp.print("editor: pasted {d} bytes\n", .{text.len});
+        },
         else => {},
     }
 }

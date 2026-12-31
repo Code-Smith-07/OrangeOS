@@ -6,5 +6,5 @@ let package = Package(name: "OrangeHost", platforms: [.macOS(.v13)], products: [
     .target(name: "HostProtocol"),
     .target(name: "HostHardware", dependencies: ["HostProtocol"]),
     .executableTarget(name: "OrangeHost", dependencies: ["HostProtocol", "HostHardware"]),
-    .testTarget(name: "HostProtocolTests", dependencies: ["HostProtocol"]),
+    .testTarget(name: "HostProtocolTests", dependencies: ["HostProtocol", "HostHardware"]),
 ])

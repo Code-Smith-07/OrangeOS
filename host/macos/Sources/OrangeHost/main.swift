@@ -53,14 +53,16 @@ func connectSocket(_ path: String) throws -> Int32 {
     return fd
 }
 
-func serve(_ fd: Int32, token: Data, monitor: HardwareMonitor, consent: AudioConsent?, brightness: BrightnessConsent?, wifi: RadioConsent?, bluetooth: RadioConsent?) throws {
+func serve(_ fd: Int32, token: Data, monitor: HardwareMonitor, consent: AudioConsent?, brightness: BrightnessConsent?, wifi: RadioConsent?, bluetooth: RadioConsent?, clipboard: ClipboardShare?) throws {
     var decoder = Decoder()
     var session = try Session(token:token, hardware: { monitor.current() }, audioControl: consent.map { grant in
         { device, percent in grant.apply(device: device, percent: percent) }
     }, brightnessControl: brightness.map { grant in
         { display, percent in grant.apply(display: display, percent: percent) }
     }, wifiControl: wifi.map { grant in { on in grant.apply(on: on) } },
-       bluetoothControl: bluetooth.map { grant in { on in grant.apply(on: on) } })
+       bluetoothControl: bluetooth.map { grant in { on in grant.apply(on: on) } },
+       clipboardRead: clipboard.map { share in { known, offset in share.read(known: known, offset: offset) } },
+       clipboardWrite: clipboard.map { share in { total, offset, bytes in share.write(total: total, offset: offset, bytes: bytes) } })
     var input = [UInt8](repeating:0,count:4096)
     var period = ProcessInfo.processInfo.systemUptime
     var count = 0
@@ -98,6 +100,8 @@ final class CompanionMenu: NSObject, NSMenuDelegate, CBCentralManagerDelegate {
     let brightness: BrightnessConsent
     let wifi: RadioConsent
     let bluetooth: RadioConsent
+    let clipboard: ClipboardShare
+    let clipboardItem = NSMenuItem(title: "Share the clipboard with OrangeOS (text)", action: #selector(toggleClipboard), keyEquivalent: "")
     let wifiItem = NSMenuItem(title: "Allow OrangeOS to turn Wi-Fi on and off", action: #selector(toggleWiFi), keyEquivalent: "")
     let bluetoothPowerItem = NSMenuItem(title: "Allow OrangeOS to turn Bluetooth on and off", action: #selector(toggleBluetoothPower), keyEquivalent: "")
     let item: NSStatusItem
@@ -108,11 +112,12 @@ final class CompanionMenu: NSObject, NSMenuDelegate, CBCentralManagerDelegate {
     /// Bluetooth was granted on the command line: creating a manager is what
     /// makes macOS ask. It never scans or connects.
     var bluetoothManager: CBCentralManager?
-    init(consent: AudioConsent, brightness: BrightnessConsent, wifi: RadioConsent, bluetooth: RadioConsent) {
+    init(consent: AudioConsent, brightness: BrightnessConsent, wifi: RadioConsent, bluetooth: RadioConsent, clipboard: ClipboardShare) {
         self.consent = consent
         self.brightness = brightness
         self.wifi = wifi
         self.bluetooth = bluetooth
+        self.clipboard = clipboard
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
         item.button?.image = NSImage(systemSymbolName: "speaker.wave.2", accessibilityDescription: "OrangeOS Companion")
@@ -126,12 +131,14 @@ final class CompanionMenu: NSObject, NSMenuDelegate, CBCentralManagerDelegate {
         brightnessItem.target = self; menu.addItem(brightnessItem)
         wifiItem.target = self; menu.addItem(wifiItem)
         bluetoothPowerItem.target = self; menu.addItem(bluetoothPowerItem)
+        clipboardItem.target = self; menu.addItem(clipboardItem)
         bluetoothItem.target = self; menu.addItem(bluetoothItem)
         // Grants given when the companion was started show as ticked.
         grantItem.state = consent.allowed ? .on : .off
         brightnessItem.state = brightness.allowed ? .on : .off
         wifiItem.state = wifi.allowed ? .on : .off
         bluetoothPowerItem.state = bluetooth.allowed ? .on : .off
+        clipboardItem.state = clipboard.allowed ? .on : .off
         let compatibility = NSMenuItem(title: "Display uses a macOS compatibility adapter", action: nil, keyEquivalent: "")
         compatibility.isEnabled = false; menu.addItem(compatibility)
         menu.addItem(.separator())
@@ -191,18 +198,22 @@ final class CompanionMenu: NSObject, NSMenuDelegate, CBCentralManagerDelegate {
         bluetooth.setAllowed(!bluetooth.allowed)
         bluetoothPowerItem.state = bluetooth.allowed ? .on : .off
     }
+    @objc func toggleClipboard() {
+        clipboard.setAllowed(!clipboard.allowed)
+        clipboardItem.state = clipboard.allowed ? .on : .off
+    }
     @objc func disconnect() {
-        consent.setAllowed(false); brightness.setAllowed(false); wifi.setAllowed(false); bluetooth.setAllowed(false)
+        clipboard.setAllowed(false); consent.setAllowed(false); brightness.setAllowed(false); wifi.setAllowed(false); bluetooth.setAllowed(false)
         NSApplication.shared.terminate(nil)
     }
 }
 
-func runConnections(path: String, token: Data, monitor: HardwareMonitor, consent: AudioConsent?, brightness: BrightnessConsent?, wifi: RadioConsent?, bluetooth: RadioConsent?) throws {
+func runConnections(path: String, token: Data, monitor: HardwareMonitor, consent: AudioConsent?, brightness: BrightnessConsent?, wifi: RadioConsent?, bluetooth: RadioConsent?, clipboard: ClipboardShare?) throws {
     while true {
         let fd: Int32
         do { fd = try connectSocket(path) }
         catch RunError.connection { Thread.sleep(forTimeInterval:0.25); continue }
-        do { try serve(fd,token:token,monitor:monitor,consent:consent,brightness:brightness,wifi:wifi,bluetooth:bluetooth) }
+        do { try serve(fd,token:token,monitor:monitor,consent:consent,brightness:brightness,wifi:wifi,bluetooth:bluetooth,clipboard:clipboard) }
         catch { fputs("orange-host: rejected session or transport failure\n",stderr) }
         close(fd)
         Thread.sleep(forTimeInterval:0.25)
@@ -274,7 +285,7 @@ do {
     let controls = args.count >= 6 && args[5] == "--controls"
     let granted: Set<String> = args.count == 8 && args[6] == "--grant" ? Set(args[7].split(separator: ",").map(String.init)) : []
     guard args.count == 5 || (controls && (args.count == 6 || args.count == 8)), args[1] == "--socket", args[3] == "--token-file",
-          granted.isSubset(of: ["sound", "brightness", "wifi", "bluetooth"]), args.count != 8 || args[6] == "--grant" else { throw RunError.arguments }
+          granted.isSubset(of: ["sound", "brightness", "wifi", "bluetooth", "clipboard"]), args.count != 8 || args[6] == "--grant" else { throw RunError.arguments }
     let token = try readToken(args[4])
     _ = try Session(token: token)
     if controls, let status = runDisclaimed(args) { exit(status) }
@@ -286,20 +297,22 @@ do {
     brightness.setAllowed(granted.contains("brightness"))
     wifi.setAllowed(granted.contains("wifi"))
     bluetooth.setAllowed(granted.contains("bluetooth"))
+    let clipboard = ClipboardShare()
+    clipboard.setAllowed(granted.contains("clipboard"))
     let monitor = HardwareMonitor(audioConsent: consent, brightnessConsent: brightness, wifiConsent: wifi, bluetoothConsent: bluetooth)
     print(controls ? "orange-host: controls need grants in the Mac menu bar; granted at start: \(granted.sorted().joined(separator: ","))" : "orange-host: read-only companion; host mutations disabled")
     fflush(stdout)
     if controls {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let menu = CompanionMenu(consent: consent, brightness: brightness, wifi: wifi, bluetooth: bluetooth)
+        let menu = CompanionMenu(consent: consent, brightness: brightness, wifi: wifi, bluetooth: bluetooth, clipboard: clipboard)
         Thread.detachNewThread {
-            do { try runConnections(path: args[2], token: token, monitor: monitor, consent: consent, brightness: brightness, wifi: wifi, bluetooth: bluetooth) }
+            do { try runConnections(path: args[2], token: token, monitor: monitor, consent: consent, brightness: brightness, wifi: wifi, bluetooth: bluetooth, clipboard: clipboard) }
             catch { fputs("orange-host: unsafe session path\n", stderr); exit(1) }
         }
         withExtendedLifetime(menu) { app.run() }
     } else {
-        try runConnections(path: args[2], token: token, monitor: monitor, consent: nil, brightness: nil, wifi: nil, bluetooth: nil)
+        try runConnections(path: args[2], token: token, monitor: monitor, consent: nil, brightness: nil, wifi: nil, bluetooth: nil, clipboard: nil)
     }
 } catch {
     fputs("orange-host: invalid arguments or unsafe session files\n",stderr)

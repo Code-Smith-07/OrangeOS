@@ -158,6 +158,9 @@ pub const Nr = enum(u64) {
     /// Save a persistent volume: the one holding descriptor `fd`, or all of
     /// them for fd -1 (fsync, fdatasync, syncfs and sync).
     fs_sync = 164,
+    /// The system's clipboard: 0 its state (change counter << 32 | length),
+    /// 1 read into a buffer from an offset, 2 replace.
+    clipboard = 165,
     readdir = 34,
     readdir_page = 38,
     port_create = 50,
@@ -280,6 +283,7 @@ pub export fn syscallDispatch(frame: *SyscallFrame) callconv(.c) u64 {
         .getsockopt => sysGetsockopt(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3), frame.arg(4)),
         .setsockopt => sysSetsockopt(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3), frame.arg(4)),
         .fs_sync => sysFsSync(frame.arg(0)),
+        .clipboard => sysClipboard(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3)),
         .chdir => sysChdir(frame.arg(0), frame.arg(1)),
         .getcwd => sysGetcwd(frame.arg(0), frame.arg(1)),
         .resolve_path => sysResolvePath(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3), frame.arg(4)),
@@ -727,6 +731,41 @@ fn sysHostSnapshot(op: u64, ptr: u64, len: u64) i64 {
     snapshot_sync.releaseIrqRestore(&snapshot_lock, irq);
     validate.copyToUser(task.pageTable(), ptr, buffer[0..size], size) catch return EFAULT;
     return @intCast(size);
+}
+
+fn sysClipboard(op: u64, ptr: u64, len: u64, offset: u64) i64 {
+    const clipboard = @import("../ipc/clipboard.zig");
+    const task = sched.currentTask() orelse return EIO;
+    switch (op) {
+        0 => {
+            const now = clipboard.state();
+            return @as(i64, now.serial) << 32 | @as(i64, @intCast(now.length));
+        },
+        1 => {
+            // In pieces through a small kernel buffer. A change in between
+            // gives the reader the new text's end; it can compare counters.
+            var piece: [2048]u8 = undefined;
+            var done: usize = 0;
+            while (done < len and done < clipboard.MAX) {
+                const n = clipboard.read(offset +| done, piece[0..@min(piece.len, len - done)]);
+                if (n == 0) break;
+                validate.copyToUser(task.pageTable(), ptr + done, piece[0..n], n) catch return EFAULT;
+                done += n;
+            }
+            return @intCast(done);
+        },
+        2 => {
+            if (len > clipboard.MAX) return -7; // E2BIG
+            if (len == 0) return clipboard.replace(null, 0);
+            const bytes = heap.alloc(@intCast(len)) catch return -12;
+            validate.copyFromUser(task.pageTable(), bytes[0..@intCast(len)], ptr, @intCast(len)) catch {
+                heap.free(bytes);
+                return EFAULT;
+            };
+            return clipboard.replace(bytes, @intCast(len));
+        },
+        else => return -22,
+    }
 }
 
 fn hostBridge(task: *const task_mod.Task) bool {

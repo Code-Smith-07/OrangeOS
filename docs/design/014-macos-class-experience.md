@@ -128,7 +128,14 @@ the real desktop, screenshots kept as evidence, a commit, and a push.
 - **M7 App menus.** Apps publish menus; Peel draws and routes them.
 - **M8 Login and lock.**
 - **M9 Mission Control and desktops.**
-- **M10 Shared clipboard with the Mac.**
+- **M10 Shared clipboard with the Mac (done 31 Dec 2026).** One clipboard
+  for every program (`kernel/ipc/clipboard.zig`, call 165, text up to
+  256 KB, never on a disk); Text Editor, Terminal (select with the mouse,
+  Ctrl+Shift+C and V) and Orange Browser use it. The companion shares it
+  with the Mac while "Share the clipboard" is ticked in its menu
+  (`--grant clipboard`, given by the launcher); what a password manager
+  marks as concealed stays on the Mac. Test: `tools/clipboard_smoke.py`,
+  and `swift test --package-path host/macos`.
 - **M11 Activity Monitor.**
 - **M12 Signed apps and permission prompts.**
 

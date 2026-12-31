@@ -545,6 +545,22 @@ static void address_key(guint keyval)
 			g_string_truncate(browser.address, browser.address->len - 1);
 		break;
 	default:
+		if ((browser.modifiers & WPE_MODIFIER_KEYBOARD_CONTROL) && (keyval == 'c' || keyval == 'C' || keyval == 'x' || keyval == 'X')) {
+			orange_clipboard_set(browser.address->str, browser.address->len);
+			if (keyval == 'x' || keyval == 'X')
+				g_string_truncate(browser.address, 0);
+			else
+				return; /* what is there stays selected */
+		} else if ((browser.modifiers & WPE_MODIFIER_KEYBOARD_CONTROL) && (keyval == 'v' || keyval == 'V')) {
+			char *text = orange_clipboard_text();
+			if (text && browser.replace)
+				g_string_truncate(browser.address, 0);
+			/* One line of plain characters: an address. */
+			for (const char *p = text; p && *p && browser.address->len < 2000; p++)
+				if (*p > 0x20 && *p < 0x7f)
+					g_string_append_c(browser.address, *p);
+			g_free(text);
+		}
 		if (keyval >= 0x20 && keyval < 0x7f && !(browser.modifiers & (WPE_MODIFIER_KEYBOARD_CONTROL | WPE_MODIFIER_KEYBOARD_ALT))) {
 			if (browser.replace)
 				g_string_truncate(browser.address, 0);
@@ -656,6 +672,9 @@ static void handle_key(const PeelEvent *e)
 			address_key(keyval);
 		return;
 	}
+	/* Before a paste, WebKit should know what other programs copied. */
+	if (pressed && (browser.modifiers & WPE_MODIFIER_KEYBOARD_CONTROL))
+		orange_clipboard_refresh(browser.display);
 	WPEEvent *event = wpe_event_keyboard_new(pressed ? WPE_EVENT_KEYBOARD_KEY_DOWN : WPE_EVENT_KEYBOARD_KEY_UP, ACTIVE->view,
 	                                         WPE_INPUT_SOURCE_KEYBOARD, now_ms(), browser.modifiers, keycode, keyval);
 	wpe_view_event(ACTIVE->view, event);
@@ -838,6 +857,9 @@ static gpointer input_thread(gpointer data)
 
 int main(int argc, char **argv)
 {
+	/* Whole lines: other programs write to the same log. */
+	static char log_line[1024];
+	setvbuf(stdout, log_line, _IOLBF, sizeof log_line);
 	/* Software rendering; website data on the data disk when there is one. */
 	g_setenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1", TRUE);
 	const char *data_dir = access("/data", W_OK) == 0 && g_mkdir_with_parents(SAVED_PROFILE, 0700) == 0 ? SAVED_PROFILE : PROFILE "/data";

@@ -16,6 +16,16 @@
 
 G_BEGIN_DECLS
 
+#define ORANGE_TYPE_CLIPBOARD (orange_clipboard_get_type())
+G_DECLARE_FINAL_TYPE(OrangeClipboard, orange_clipboard, ORANGE, CLIPBOARD, WPEClipboard)
+
+/* Another program may have changed the system's clipboard: tell WebKit. */
+void orange_clipboard_refresh(WPEDisplay *display);
+/* The clipboard's text, valid UTF-8 (g_free), or NULL when it is empty. */
+char *orange_clipboard_text(void);
+/* Replace it for every program (userland/libs/libpeel/c_api.zig). */
+int orange_clipboard_set(const void *text, gsize length);
+
 /* Where web content goes in the window, in the window buffer's own pixels. */
 typedef struct {
 	uint32_t *pixels;  /* 0x00RRGGBB */

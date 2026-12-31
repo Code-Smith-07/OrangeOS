@@ -39,6 +39,7 @@ pub const NR = struct {
     pub const open: u64 = 20;
     pub const mkdir: u64 = 30;
     pub const fs_sync: u64 = 164;
+    pub const clipboard: u64 = 165;
     pub const close: u64 = 21;
     pub const read: u64 = 22;
     pub const readdir: u64 = 34;
@@ -430,6 +431,27 @@ pub fn statfs(path: []const u8) Error!FsStatus {
 pub fn fsSync(fd: i64) Error!void {
     const r = syscall1(NR.fs_sync, @bitCast(fd));
     if (r < 0) return errno(r);
+}
+
+/// The most text the clipboard holds.
+pub const CLIPBOARD_MAX = 256 * 1024;
+pub const Clipboard = struct { serial: u32, len: usize };
+
+/// The clipboard's change counter and length, without reading it.
+pub fn clipboardState() Clipboard {
+    const r: u64 = @bitCast(syscall1(NR.clipboard, 0));
+    return .{ .serial = @truncate(r >> 32), .len = @as(u32, @truncate(r)) };
+}
+
+/// Copy the clipboard's text, from `offset` on, into `out`.
+pub fn clipboardRead(offset: usize, out: []u8) []const u8 {
+    const r = syscall4(NR.clipboard, 1, @intFromPtr(out.ptr), out.len, offset);
+    return if (r < 0) out[0..0] else out[0..@intCast(r)];
+}
+
+/// Replace the clipboard's text for every program. False when it is too long.
+pub fn clipboardSet(text: []const u8) bool {
+    return syscall3(NR.clipboard, 2, @intFromPtr(text.ptr), text.len) >= 0;
 }
 
 pub fn close(fd: i64) void {

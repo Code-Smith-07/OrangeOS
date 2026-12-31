@@ -665,6 +665,21 @@ const Iovec = extern struct { base: u64, len: u64 };
 fn vectored(nr: u64, fd: u64, vec: u64, count: u64) i64 {
     if (count > 1024) return err(E.INVAL);
     const iov: [*]const Iovec = @ptrFromInt(vec);
+    // Written pieces go out as one write while they fit in one call: nothing
+    // another program writes may land between them (stdio sends a line as
+    // two pieces, and logs of several programs share the console).
+    if (nr == OR.write and count > 1) {
+        var whole: [4096]u8 = undefined;
+        var filled: usize = 0;
+        for (iov[0..count]) |v| {
+            const n = @min(v.len, whole.len - filled);
+            const from: [*]const u8 = @ptrFromInt(if (n == 0) @intFromPtr(&whole) else v.base);
+            @memcpy(whole[filled..][0..n], from[0..n]);
+            filled += n;
+            if (n < v.len) break;
+        }
+        return if (filled == 0) 0 else raw3(OR.write, fd, @intFromPtr(&whole), filled);
+    }
     var total: i64 = 0;
     for (iov[0..count]) |v| {
         if (v.len == 0) continue;

@@ -13,14 +13,18 @@
 #
 # ORANGE_BRIDGE=0 runs without it (the indicators then show "?").
 # ORANGE_GRANTS lists the controls OrangeOS may use from the start (default
-# sound,brightness,wifi,bluetooth); each is ticked in the companion's menu
+# sound,brightness,wifi,bluetooth,clipboard); each is ticked in the companion's menu
 # and can be switched off there. ORANGE_GRANTS=none starts with none.
 BRIDGE_DIR=""
 COMPANION_PID=""
 
 bridge_prepare() {
     [ "$(uname -s)" = Darwin ] && [ "${ORANGE_BRIDGE:-1}" != 0 ] || return 0
-    [ -x "build/OrangeOS Companion.app/Contents/MacOS/orange-host" ] || sh host/macos/bundle.sh >/dev/null || return 0
+    # Built when missing, and again when its source is newer.
+    companion="build/OrangeOS Companion.app/Contents/MacOS/orange-host"
+    if [ ! -x "$companion" ] || [ -n "$(find host/macos/Sources host/macos/Package.swift host/macos/bundle.sh -newer "$companion" -print | head -1)" ]; then
+        sh host/macos/bundle.sh >/dev/null || return 0
+    fi
     BRIDGE_DIR="$(mktemp -d /tmp/orange-run-XXXXXX)"
     chmod 700 "$BRIDGE_DIR"
     (umask 077 && head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$BRIDGE_DIR/key")
@@ -40,7 +44,7 @@ bridge_start() {
         sleep 0.1
         tries=$((tries + 1))
     done
-    grants="${ORANGE_GRANTS:-sound,brightness,wifi,bluetooth}"
+    grants="${ORANGE_GRANTS:-sound,brightness,wifi,bluetooth,clipboard}"
     if [ "$grants" = none ]; then
         "build/OrangeOS Companion.app/Contents/MacOS/orange-host" --socket "$BRIDGE_DIR/agent.sock" --token-file "$BRIDGE_DIR/key" \
             --controls > "$BRIDGE_DIR/companion.log" 2>&1 &

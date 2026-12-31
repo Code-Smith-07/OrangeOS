@@ -59,9 +59,16 @@ public struct Session {
     private let brightnessControl: ((UInt32, UInt32) -> String)?
     private let wifiControl: ((Bool) -> String)?
     private let bluetoothControl: ((Bool) -> String)?
-    private var hasControls: Bool { audioControl != nil || brightnessControl != nil || wifiControl != nil || bluetoothControl != nil }
+    /// Clipboard: the Mac's text when it changed since `known` (change, whole
+    /// length, the bytes from `offset`), and a new text for the Mac.
+    public typealias ClipboardPart = (change: UInt32, total: UInt32, bytes: Data)
+    private let clipboardRead: ((UInt32, UInt32) -> ClipboardPart?)?
+    private let clipboardWrite: ((UInt32, UInt32, Data) -> String)?
+    public static let clipboardLimit = 256 * 1024
+    private var hasControls: Bool { clipboardRead != nil || audioControl != nil || brightnessControl != nil || wifiControl != nil || bluetoothControl != nil }
     public init(token: Data, hardware: (() -> HardwareSnapshot)? = nil, audioControl: ((UInt32, UInt32) -> String)? = nil, brightnessControl: ((UInt32, UInt32) -> String)? = nil,
-                wifiControl: ((Bool) -> String)? = nil, bluetoothControl: ((Bool) -> String)? = nil) throws {
+                wifiControl: ((Bool) -> String)? = nil, bluetoothControl: ((Bool) -> String)? = nil,
+                clipboardRead: ((UInt32, UInt32) -> ClipboardPart?)? = nil, clipboardWrite: ((UInt32, UInt32, Data) -> String)? = nil) throws {
         guard token.count == 64, token.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw WireError.authentication
         }
@@ -71,6 +78,8 @@ public struct Session {
         self.brightnessControl = brightnessControl
         self.wifiControl = wifiControl
         self.bluetoothControl = bluetoothControl
+        self.clipboardRead = clipboardRead
+        self.clipboardWrite = clipboardWrite
     }
     public mutating func respond(_ frame: Frame, now: Date = Date()) throws -> Frame {
         guard frame.flags == 0, frame.request > lastRequest else { throw WireError.sequence }
@@ -103,6 +112,24 @@ public struct Session {
             let result = control(number(4) == 1)
             return try reply(frame, ["status": result], error: result != "applied")
         }
+        if frame.method == 10 || frame.method == 11 {
+            // 10: known change, offset; answered with change, whole length and
+            // up to 4000 bytes of text. 11: whole length, offset, bytes.
+            let bytes = Array(frame.payload)
+            guard bytes.count >= 8, frame.method == 11 || bytes.count == 8 else { return try reply(frame, ["error":"invalid_argument"], error: true) }
+            func number(_ offset: Int) -> UInt32 { (0..<4).reduce(0) { $0 | UInt32(bytes[offset+$1]) << ($1*8) } }
+            if frame.method == 10 {
+                guard let part = clipboardRead?(number(0), number(4)) else { return try reply(frame, ["error":"permission_denied"], error: true) }
+                guard part.bytes.count <= 4000 else { return try reply(frame, ["error":"unavailable"], error: true) }
+                var payload = Data()
+                for v in [part.change, part.total] { for i in 0..<4 { payload.append(UInt8(truncatingIfNeeded: v >> (i*8))) } }
+                return Frame(flags: 1, method: 10, request: frame.request, payload: payload + part.bytes)
+            }
+            let total = number(0), offset = number(4), text = Data(bytes.dropFirst(8))
+            guard total <= Self.clipboardLimit, offset <= total, text.count <= Int(total - offset) else { return try reply(frame, ["error":"invalid_argument"], error: true) }
+            let result = clipboardWrite?(total, offset, text) ?? "permission_denied"
+            return try reply(frame, ["status": result], error: result != "applied" && result != "more")
+        }
         guard frame.payload.isEmpty else { return try reply(frame, ["error":"invalid_argument"], error: true) }
         switch frame.method {
         case 2:
@@ -112,13 +139,14 @@ public struct Session {
             if brightnessControl != nil { operations.append("display.set_brightness") }
             if wifiControl != nil { operations.append("wifi.set_power") }
             if bluetoothControl != nil { operations.append("bluetooth.set_power") }
+            if clipboardRead != nil { operations.append("clipboard.share") }
             func control(_ present: Bool) -> String { present ? "host_consent_required" : "disabled" }
             let capabilities: [String: Any] = [
                 "provider": "macos", "mode": hasControls ? "host_consent" : "read_only",
                 "operations": operations,
                 "hardware_readback": hardware == nil ? "not_implemented" : "available",
                 "wifi_control": control(wifiControl != nil), "bluetooth_control": control(bluetoothControl != nil),
-                "brightness_control": control(brightnessControl != nil), "audio_control": control(audioControl != nil),
+                "brightness_control": control(brightnessControl != nil), "audio_control": control(audioControl != nil), "clipboard": control(clipboardRead != nil),
                 "capture": "disabled", "host_mutations": hasControls ? "controls_require_live_host_grants" : "denied",
             ]
             return try reply(frame, capabilities)
