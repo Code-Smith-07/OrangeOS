@@ -97,6 +97,17 @@ pub const Node = union(enum) {
         };
     }
 
+    /// Which file this is: the same for every path and descriptor naming
+    /// it, different for every other file. Programs rely on that (SQLite
+    /// treats two databases with one identity as one file).
+    pub fn identity(self: *const Node) Identity {
+        return switch (self.*) {
+            .citrus => |c| .{ .device = 1, .inode = c.inode_num },
+            .tmp => |t| .{ .device = if (t.volume == &tmpfs.data) 3 else 2, .inode = t.id },
+            .device => |d| .{ .device = 4, .inode = @as(u64, @intFromEnum(d)) + 1 },
+        };
+    }
+
     pub fn writable(self: *const Node) bool {
         return switch (self.*) {
             .tmp => true,
@@ -108,6 +119,9 @@ pub const Node = union(enum) {
 
 var root_fs: citrusfs.Fs = undefined;
 var mounted: bool = false;
+
+/// The filesystem a file is on, and its number there.
+pub const Identity = struct { device: u32 = 0, inode: u64 = 0 };
 
 /// open() flags, as the system call takes them. Neither READ nor WRITE
 /// means read-only.

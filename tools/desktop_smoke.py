@@ -75,10 +75,13 @@ def arm_devices(extra_args):
 
 def system_image():
     """(root filesystem folder, disk image, filesystem MiB) of the system
-    under test, for tests that build a modified copy of the disk."""
+    under test, for tests that build a modified copy of the disk. The size
+    is the built filesystem's own: a disk with the browser is larger."""
     if os.environ.get("ORANGE_ARCH", "x86_64") == "arm64":
-        return ROOT / "build/arm64-rootfs", ROOT / "build/arm64-disk.img", 64  # scripts/mkdisk-arm.sh
-    return ROOT / "build/rootfs", ROOT / "build/disk.img", 96  # scripts/mkdisk.sh
+        rootfs, disk, filesystem = "build/arm64-rootfs", "build/arm64-disk.img", "build/arm64-citrus.img"  # scripts/mkdisk-arm.sh
+    else:
+        rootfs, disk, filesystem = "build/rootfs", "build/disk.img", "build/citrus.img"  # scripts/mkdisk.sh
+    return ROOT / rootfs, ROOT / disk, (ROOT / filesystem).stat().st_size >> 20
 
 
 class Guest:

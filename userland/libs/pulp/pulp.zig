@@ -390,6 +390,10 @@ pub const FileStatus = extern struct {
     size: u64,
     kind: u32,
     mode: u32 = 0,
+    /// Together these name the file, whatever path led to it.
+    inode: u64 = 0,
+    device: u32 = 0,
+    reserved: u32 = 0,
 
     pub fn isDir(self: FileStatus) bool {
         return self.kind == 2;

@@ -1,6 +1,6 @@
 # 015: Orange OS on Arm64, at native speed on Apple Silicon
 
-Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. sound and C++ work too (31 Dec 2026). A5 (the browser) is in progress.
+Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. sound, C++ and Orange Browser work too (A5, 31 Dec 2026). Next: YouTube at 1080p (A6).
 
 ## 1. Why
 
@@ -216,7 +216,6 @@ The PC's desktop suites on the Arm machine, natively (17 Nov 2026):
 | `files_smoke`, `files_ops_smoke` (with the data disk), `apps_smoke` | pass |
 | `menus_smoke`, `windows_smoke`, `spotlight_smoke` | pass |
 | `control_panel_smoke`, `dark_chrome_smoke`, `welcome_smoke`, `calendar_smoke` | pass |
-| `input_smoke` | not yet: its probe is built with the browser (A5) |
 | `settings_smoke` | not yet: it needs the Mac bridge, which needs PCI on Arm (A7) |
 
 `tools/arm_smoke.py`: 55 checks pass natively and emulated.
@@ -252,6 +251,52 @@ wait for; `files_smoke` built its test disk from the PC's programs.
   memory and ended the program. It now looks at the bit that marks cache
   maintenance, as Linux does. `jit-alias-probe` has an Arm form and covers it.
 
+### A5: the browser (31 Dec 2026)
+
+WPE WebKit 2.54.0 with the same nine patches, options and libraries as on
+the PC, compiled for Arm64: 8,494 steps, no source change for Arm.
+
+```sh
+ORANGE_WPE_ARCH=aarch64 python3 tools/wpe/build_deps.py <names>   # libraries, then wpe
+ORANGE_WPE_ARCH=aarch64 python3 tools/wpe/build_deps.py wpe-resume # go on after a stop
+zig build arm -Dwpe-probes && ORANGE_WPE_PROBES=1 scripts/mkdisk-arm.sh
+```
+
+JavaScriptCore runs with its interpreter and all three compilers
+(baseline, DFG, FTL), with code memory never writable and executable at
+once, as on the PC (patch 0008 needed no change).
+
+Three things only a real browser at native speed showed:
+
+- **Old code ran after new code was written.** The compiler runtime in Zig
+  0.14.1 has `__clear_cache` without the barrier (`dsb ish`) that waits for
+  the instruction cache to be refreshed. WebKit's web process stopped on a
+  perfectly good instruction. musl-orange now has a correct one.
+  `jit-alias-probe` replaces and runs code 20,000 times: with the
+  runtime's version it fails 3 times in 3, with ours it passes 3 in 3.
+  The kernel's crash line now shows the instructions around a refused one.
+- musl's `sigsetjmp` jumps with an instruction that reaches 1 MiB; in a
+  170 MB program its target was 39 MB away.
+  `musl-orange/arch/sigsetjmp-aarch64.s` uses one that reaches anywhere.
+
+- **Cookies were not saved.** `stat` gave every file the number 0, on the
+  PC as well. SQLite knows files by that number, so two databases open in
+  one program shared their locks: when a page set a cookie and local
+  storage at the same moment, the cookie's database was "locked". The
+  slower PC never hit that moment. `stat` and `fstat` now report each
+  file's device and number (`vfs.Node.identity`), and `file-probe` checks
+  that two files differ and that one keeps its number when renamed.
+
+Video decoding (`gst-probe`, 320x240 test clips), native against the
+emulated PC: VP9 1,364 frames a second (about 71), H.264 1,607 (about 108).
+
+| Browser suite on Arm, natively | Result |
+|---|---|
+| `browser_smoke` (links, HTTPS, typing, tabs, wheel) | 16 of 16, 40 s |
+| `browser_media_smoke` (MP4 with sound, Media Source WebM) | pass |
+| `browser_profile_smoke` (cookies and storage across a reboot) | pass |
+| `media_smoke`, `input_smoke` | pass |
+
 ### Found on the way
 
 - QEMU only places the device tree at the start of memory if the kernel
@@ -271,7 +316,6 @@ wait for; `files_smoke` built its test disk from the PC's programs.
 
 ### Limits, stated plainly
 
-- Not yet on Arm: the browser (A5).
 - The Mac companion (real Wi-Fi, Bluetooth, battery, volume in the menu
   bar) reaches the PC machine through a virtio-serial PCI device; the Arm
   machine has no PCI yet, so its menu bar shows "?" there (A7).
@@ -291,8 +335,8 @@ honest guesses in working sessions, not promises.
 | A2 | Programs: user mode (EL0), system calls by `svc`, signals, FPU/SIMD state per task, ELF loading. musl for Arm64 through `userland/libs/musl-orange` (five assembly files redone). | The runtime suite on Arm | done 17 Nov 2026 |
 | A3 | Devices: virtio-blk, virtio-net, virtio-input (keyboard, mouse, tablet) on the memory-mapped transport. Still to come: PCI (for the companion bridge and other hypervisors, A7), virtio-sound (A6), interrupts instead of polling. | Disk, network and input tests on Arm | done 17 Nov 2026 |
 | A4 | The desktop: Peel and every app are Zig with no x86 code, so this is a rebuild for the Arm target plus the display path. | `desktop_smoke.py` and the rest on Arm | done 17 Nov 2026 |
-| A5 | The browser: rebuild the 27 libraries and WPE WebKit for `aarch64-linux-musl` with the same scripts (`tools/wpe/build_deps.py`, a second cross file). JavaScriptCore's Arm64 JIT is its best supported one, and its separated write/execute heap (our patch 0008) was written for Arm64 first. Many hours of compiling, about 18 GB of build tree. | `browser_smoke.py` on Arm | large, mostly machine time |
-| A6 | YouTube again, natively: `tools/youtube_check.py` on Arm. Target: 720p at the film's own frame rate, film time equal to real time, no gaps in the sound. Raise the default video limit when measured. | The numbers in a table here | small |
+| A5 | The browser: rebuild the 27 libraries and WPE WebKit for `aarch64-linux-musl` with the same scripts (`tools/wpe/build_deps.py`, a second cross file). JavaScriptCore's Arm64 JIT is its best supported one, and its separated write/execute heap (our patch 0008) was written for Arm64 first. Many hours of compiling, about 18 GB of build tree. | `browser_smoke.py` on Arm | done 31 Dec 2026 |
+| A6 | YouTube again, natively: `tools/youtube_check.py` on Arm. Target (owner, 31 Dec 2026): at least 1080p at the film's own frame rate, film time equal to real time, no gaps in the sound. Raise the default video limit when measured. | The numbers in a table here | small |
 | A7 | Run it like an app: the Mac preview (`scripts/run-desktop.sh` and the companion) starts the Arm system; UEFI boot so UTM, VMware Fusion and Parallels can start it too. | The owner uses it | medium |
 
 The x86 system stays the one for Intel and AMD computers, where it already

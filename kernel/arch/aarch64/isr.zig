@@ -177,6 +177,20 @@ fn userFault(frame: *TrapFrame, syndrome: u64) void {
         console.print("[app fault] pid {d} tid {d} {s}: {s} at 0x{x} touching 0x{x} (syndrome 0x{x})\n", .{
             t.ownerId(), t.tid, t.nameSlice(), className(class), frame.pc, address, syndrome,
         });
+        // What the processor refused: around the instruction, and where it
+        // was called from. Tells compiled-at-run-time code gone wrong from
+        // a deliberate trap.
+        if (class == CLASS_UNKNOWN) {
+            if (t.user_space) |space| {
+                var words: [8]u32 = undefined;
+                cpu.interruptsOn();
+                const got = @import("../../syscall/validate.zig").copyFromUser(space.pml4, @import("std").mem.sliceAsBytes(&words), frame.pc -| 16, 32);
+                cpu.interruptsOff();
+                if (got) |_| console.print("[app fault] instructions from pc-16: {x} {x} {x} {x} [{x}] {x} {x} {x} (called from 0x{x})\n", .{
+                    words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7], frame.x[30],
+                }) else |_| {}
+            }
+        }
         sched.exitGroup(128 + @as(i32, kind.vector));
     }
     crash(frame, 8, syndrome);

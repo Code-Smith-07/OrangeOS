@@ -675,6 +675,7 @@ pub fn build(b: *std.Build) void {
     for (arm_musl_sources.asm_files) |file| {
         arm_musl_mod.addAssemblyFile(.{ .cwd_relative = b.pathJoin(&.{ musl_src, file }) });
     }
+    arm_musl_mod.addAssemblyFile(b.path("userland/libs/musl-orange/arch/sigsetjmp-aarch64.s"));
     const arm_musl_lib = b.addLibrary(.{ .linkage = .static, .name = "c", .root_module = arm_musl_mod });
     const arm_c_programs = [_]CProgram{
         .{ .name = "musl-probe", .sources = &.{"userland/bin/musl-probe/probe.c"} },
@@ -1093,6 +1094,9 @@ const musl_replaced_asm_arm = [_][]const u8{
     "thread/aarch64/syscall_cp.s",
     "signal/aarch64/restore.s",
     "process/aarch64/vfork.s",
+    // Same code with a jump that reaches across a browser-sized program
+    // (musl-orange/arch/sigsetjmp-aarch64.s).
+    "signal/aarch64/sigsetjmp.s",
 };
 const musl_replaced_asm = [_][]const u8{
     "thread/x86_64/__unmapself.s",

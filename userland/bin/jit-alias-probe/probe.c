@@ -33,6 +33,7 @@
 #define POOL (256UL << 20)
 #define PAGE 4096UL
 #define ROUNDS 200
+#define FRESH 20000
 
 typedef uint32_t (*function)(void);
 
@@ -127,6 +128,20 @@ int main(void)
 	CHECK(run() == 42, "code written read/write runs read/execute");
 	emit(size - PAGE, 7);
 	CHECK(((function)(void *)(exec_base + size - PAGE))() == 7, "the last pool page");
+
+	/* Code replaced and run at once, on the same thread, thousands of times:
+	 * the old version must never run again. (Each round reuses a slot that
+	 * ran a few rounds ago, so its old code is still in the instruction
+	 * cache if making the new code visible was not finished.) */
+	for (uint32_t round = 1; round <= FRESH; round++) {
+		size_t slot = 16 * PAGE + (round % 7) * 256;
+		emit(slot, round);
+		uint32_t got = ((function)(void *)(exec_base + slot))();
+		if (got != round) {
+			printf("jit-alias-probe: FAIL round %u ran old code (%u)\n", round, got);
+			return 1;
+		}
+	}
 
 	/* W^X is unchanged: neither alias may become writable+executable, and
 	 * the executable one cannot be written. */

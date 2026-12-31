@@ -1416,7 +1416,7 @@ link musl 1.2.5, whose Linux-numbered calls are translated in userland by
 | 22 | `read` | `(fd, buf, len) → count` | P5 |
 | 23 | `write` | `(fd, buf, len) → count` — call 1 in the implementation; files opened for writing as well as the console (implemented) | P5 |
 | 24 | `seek` | `(fd, off, whence) → off` (implemented; whence 0/1/2 = set/current/end) | P5 |
-| 25 | `stat` | `(path_ptr, path_len, *status) → !void` (implemented; status is `{size: u64, kind: u32, mode: u32}`, kind 1 file, 2 directory, 3 console; mode has bit 2 when the filesystem is writable) | P5 |
+| 25 | `stat` | `(path_ptr, path_len, *status) → !void` (implemented; status is `{size: u64, kind: u32, mode: u32, inode: u64, device: u32, reserved: u32}`, inode and device naming the file, kind 1 file, 2 directory, 3 console; mode has bit 2 when the filesystem is writable) | P5 |
 | 26 | `fstat` | `(fd, *status) → !void` (implemented; kind 1 file, 2 directory, 3 console, 4 pipe, 5 socket, 6 anonymous; mode is the description's status: 1 read, 2 write, 32 append, 128 nonblocking) | P5 |
 | 27 | `dup` / `dup2` | superseded by call 131 | P5 |
 | 28 | `pipe` | superseded by call 130 | P5 |

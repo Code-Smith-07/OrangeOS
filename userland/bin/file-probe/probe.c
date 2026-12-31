@@ -244,6 +244,21 @@ int main(void)
 	errno = 0;
 	CHECK(mkdir("/tmp/probe", 0755) == -1 && errno == EEXIST, "mkdir existing");
 
+	/* A file's identity (device and number) is the same by name and by
+	 * descriptor and after a rename, and different from every other file's.
+	 * SQLite trusts it: with one number for all, two databases open in one
+	 * program locked each other out and cookies were not saved. */
+	struct stat one, two, moved, system_file;
+	int first = open("/tmp/probe/one", O_RDWR | O_CREAT, 0600), second = open("/tmp/probe/two", O_RDWR | O_CREAT, 0600);
+	CHECK(first >= 0 && second >= 0 && fstat(first, &one) == 0 && fstat(second, &two) == 0, "two files");
+	CHECK(one.st_ino != 0 && one.st_dev == two.st_dev && one.st_ino != two.st_ino, "two files have two numbers");
+	CHECK(rename("/tmp/probe/one", "/tmp/probe/renamed") == 0 && stat("/tmp/probe/renamed", &moved) == 0, "rename keeps the file");
+	CHECK(moved.st_ino == one.st_ino && moved.st_dev == one.st_dev, "one file keeps one number");
+	CHECK(stat("/etc/motd", &system_file) == 0 && system_file.st_ino != 0 && system_file.st_dev != one.st_dev, "another filesystem, another device");
+	close(first);
+	close(second);
+	CHECK(unlink("/tmp/probe/renamed") == 0 && unlink("/tmp/probe/two") == 0, "remove both");
+
 	/* A 20,000-line file through stdio, read back line by line. */
 	FILE *out = fopen("/tmp/probe/data.txt", "w");
 	CHECK(out != NULL, "fopen w");

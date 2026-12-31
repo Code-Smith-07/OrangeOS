@@ -499,7 +499,7 @@ fn renamePath(from_dirfd: i64, from: u64, to_dirfd: i64, to: u64) i64 {
 
 /// `mode` is the descriptor's access (fstat) or, for a path (stat), whether
 /// its filesystem is writable: native OPEN_READ/WRITE/APPEND bits.
-const Status = extern struct { size: u64, kind: u32, mode: u32 };
+const Status = extern struct { size: u64, kind: u32, mode: u32, inode: u64, device: u32, reserved: u32 };
 
 const S_IFREG: u32 = 0o100000;
 const S_IFDIR: u32 = 0o040000;
@@ -588,7 +588,7 @@ const KStatX86 = extern struct {
 
 fn fillKStat(address: u64, status: Status) void {
     const out: *KStat = @ptrFromInt(address);
-    out.* = .{ .mode = modeOf(status.kind), .size = @intCast(status.size), .blocks = @intCast((status.size + 511) / 512) };
+    out.* = .{ .dev = status.device, .ino = status.inode, .mode = modeOf(status.kind), .size = @intCast(status.size), .blocks = @intCast((status.size + 511) / 512) };
 }
 
 /// Linux `struct statx`.
@@ -1294,6 +1294,8 @@ fn translate(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) i64 {
                 .mask = 0x7ff,
                 .blksize = 4096,
                 .nlink = 1,
+                .ino = status.inode,
+                .dev_minor = status.device,
                 .mode = @truncate(modeOf(status.kind)),
                 .size = status.size,
                 .blocks = (status.size + 511) / 512,
@@ -1831,8 +1833,43 @@ export fn __clone(
 // __restore_rt and __restore are the signal restorers: a handler returns into
 // one with the stack at the saved ucontext, which OrangeOS's sigreturn (154)
 // restores.
+/// Make code just written to [start, end) visible to instruction fetch
+/// (`__builtin___clear_cache`; JavaScriptCore calls it after every piece of
+/// code it compiles). The compiler runtime in Zig 0.14.1 has this function
+/// without the barrier after "ic ivau", so a processor could go on and run
+/// what the instruction cache held before: seen at native speed as WebKit's
+/// web process stopping on a perfectly good instruction. This one replaces
+/// it (the runtime's symbol is weak). x86 needs nothing here.
+fn clearCache(start: usize, end: usize) callconv(.c) void {
+    if (!is_arm) return;
+    const ctr = asm volatile ("mrs %[x], ctr_el0"
+        : [x] "=r" (-> u64),
+    );
+    // IDC: data needs no cleaning. DIC: instructions need no invalidating.
+    if (ctr >> 28 & 1 == 0) {
+        const line = @as(usize, 4) << @intCast(ctr >> 16 & 15);
+        var at = start & ~(line - 1);
+        while (at < end) : (at += line) asm volatile ("dc cvau, %[at]"
+            :
+            : [at] "r" (at),
+            : "memory");
+    }
+    asm volatile ("dsb ish" ::: "memory");
+    if (ctr >> 29 & 1 == 0) {
+        const line = @as(usize, 4) << @intCast(ctr & 15);
+        var at = start & ~(line - 1);
+        while (at < end) : (at += line) asm volatile ("ic ivau, %[at]"
+            :
+            : [at] "r" (at),
+            : "memory");
+        asm volatile ("dsb ish" ::: "memory");
+    }
+    asm volatile ("isb" ::: "memory");
+}
+
 comptime {
     if (!is_arm) @export(&setThreadArea, .{ .name = "__set_thread_area" });
+    if (is_arm) @export(&clearCache, .{ .name = "__clear_cache" });
 }
 
 comptime {

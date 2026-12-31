@@ -531,7 +531,8 @@ pub fn seek(desc: *Description, offset: i64, whence: Whence) Error!u64 {
 }
 
 pub const Kind = enum(u32) { file = 1, directory = 2, console = 3, pipe = 4, socket = 5, anonymous = 6, device = 7 };
-pub const Status = struct { size: u64, kind: Kind, mode: u32 };
+/// `identity` names the file; pipes, sockets and the console have none.
+pub const Status = struct { size: u64, kind: Kind, mode: u32, identity: vfs.Identity = .{} };
 
 pub fn stat(desc: *Description) Status {
     const mode = desc.statusFlags();
@@ -540,6 +541,7 @@ pub fn stat(desc: *Description) Status {
             .size = file.node.size(),
             .kind = if (file.node.isDir()) .directory else if (file.node == .device) .device else .file,
             .mode = mode,
+            .identity = file.node.identity(),
         },
         .pipe_read => |p| .{ .size = pipe.bytesAvailable(p), .kind = .pipe, .mode = mode },
         .pipe_write => .{ .size = 0, .kind = .pipe, .mode = mode },

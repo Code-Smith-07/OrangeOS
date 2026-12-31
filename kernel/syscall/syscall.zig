@@ -817,11 +817,15 @@ fn sysSetExitWord(address: u64) i64 {
 /// What `stat`/`fstat` report. Kinds: 1 regular file, 2 directory, 3 the
 /// console or a terminal (descriptors 0-2). `fstat` also reports the
 /// descriptor's access mode (vfs.OPEN_READ/WRITE/APPEND); `stat` reports
-/// whether the file's filesystem is writable (vfs.OPEN_WRITE).
+/// whether the file's filesystem is writable (vfs.OPEN_WRITE). `inode` and
+/// `device` together name the file (0 for pipes, sockets and the console).
 const FileStatus = extern struct {
     size: u64,
     kind: u32,
     mode: u32 = 0,
+    inode: u64 = 0,
+    device: u32 = 0,
+    reserved: u32 = 0,
 };
 
 fn copyStatus(pointer: u64, status: FileStatus) i64 {
@@ -850,7 +854,10 @@ fn sysStat(path_ptr: u64, path_len: u64, out: u64) i64 {
     const name = copyPath(&path, path_ptr, path_len) catch |e| return pathErrno(e);
     const node = vfs.resolve(name) catch |e| return vfsErrno(e);
     defer vfs.release(node);
+    const identity = node.identity();
     return copyStatus(out, .{
+        .inode = identity.inode,
+        .device = identity.device,
         .size = node.size(),
         .kind = if (node.isDir()) 2 else if (node == .device) 7 else 1,
         .mode = if (node.writable()) vfs.OPEN_READ | vfs.OPEN_WRITE else vfs.OPEN_READ,
@@ -882,7 +889,7 @@ fn sysFstat(fd: u64, out: u64) i64 {
     const desc = descriptionOf(fd) orelse return EBADF;
     defer desc.release();
     const status = fd_mod.stat(desc);
-    return copyStatus(out, .{ .size = status.size, .kind = @intFromEnum(status.kind), .mode = status.mode });
+    return copyStatus(out, .{ .size = status.size, .kind = @intFromEnum(status.kind), .mode = status.mode, .inode = status.identity.inode, .device = status.identity.device });
 }
 
 /// Nanoseconds on clock 0 (monotonic, since boot) or 1 (wall, since the

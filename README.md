@@ -365,8 +365,10 @@ python3 tools/arm_smoke.py  # kernel, programs, devices, natively and emulated
 
 The PC's desktop suites run on it unchanged (`ORANGE_ARCH=arm64 python3
 tools/desktop_smoke.py`, after `zig build arm -Ddesktop-profile`). Sound
-works there too. Not yet on Arm: the browser and the Mac hardware bridge. The
-plan, the numbers and the limits are in [015](docs/design/015-arm64-native.md).
+and Orange Browser work there too (`-Dwpe-probes`, see 015). Not yet on Arm:
+the Mac hardware bridge. The plan, the numbers and the limits are in
+[015](docs/design/015-arm64-native.md); what we take from Parallels Desktop is
+in [016](docs/design/016-lessons-from-parallels.md).
 
 Userland defaults to `ReleaseSafe` when the kernel is built in Debug mode,
 so software graphics remain responsive while retaining bounds checks. Use
