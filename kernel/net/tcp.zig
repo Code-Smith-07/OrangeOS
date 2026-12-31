@@ -758,6 +758,11 @@ pub fn detachLocked(c: *Tcb) void {
     }
 }
 
+/// For the profiler (sched/profile.zig), which reads without locking.
+pub fn firstForProfile() ?*const Tcb {
+    return connections;
+}
+
 pub const Readiness = struct { readable: bool, writable: bool, failed: bool, hangup: bool, read_hangup: bool };
 
 pub fn pollLocked(c: *const Tcb) Readiness {

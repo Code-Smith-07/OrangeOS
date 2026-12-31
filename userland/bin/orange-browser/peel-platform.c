@@ -307,7 +307,10 @@ struct _OrangeView {
 	WPEView parent;
 	WPEBuffer *shown;
 	gboolean active;
-	/* The last frame, in buffer pixels (0x00RRGGBB). */
+	/* How much of the window's content area this view has drawn, in buffer
+	 * pixels, while it is the active one. */
+	int drawn_width, drawn_height;
+	/* The last frame of a hidden view, in buffer pixels (0x00RRGGBB). */
 	uint32_t *frame;
 	int frame_width, frame_height;
 };
@@ -350,23 +353,40 @@ static gboolean view_release(gpointer data)
 	return G_SOURCE_REMOVE;
 }
 
-/* The view's last frame into the window's content area, or white. */
-static void view_show_frame(OrangeView *self)
+/* White wherever the window's content area reaches beyond what the view has
+ * drawn there (`drawn_width` by `drawn_height` buffer pixels). */
+static void view_clear_beyond(OrangeView *self)
 {
-	OrangeDisplay *display = ORANGE_DISPLAY(wpe_view_get_display(WPE_VIEW(self)));
-	const OrangeSurface *s = &display->surface;
+	const OrangeSurface *s = &ORANGE_DISPLAY(wpe_view_get_display(WPE_VIEW(self)))->surface;
 	const int width = s->width * s->scale, height = s->height * s->scale;
 	for (int row = 0; row < height; row++) {
 		uint32_t *to = s->pixels + (gsize)(s->y * s->scale + row) * s->stride + s->x * s->scale;
-		int copied = 0;
-		if (self->frame && row < self->frame_height) {
-			copied = MIN(width, self->frame_width);
-			memcpy(to, self->frame + (gsize)row * self->frame_width, (gsize)copied * 4);
-		}
-		for (int column = copied; column < width; column++)
+		for (int column = row < self->drawn_height ? self->drawn_width : 0; column < width; column++)
 			to[column] = 0xFFFFFF;
 	}
-	display->commit(s->x, s->y, s->width, s->height);
+}
+
+/* Between the window's content area and a copy of it kept while another tab
+ * is shown. The active view needs no copy: its last frame is the window. */
+static void view_copy(OrangeView *self, gboolean keep)
+{
+	const OrangeSurface *s = &ORANGE_DISPLAY(wpe_view_get_display(WPE_VIEW(self)))->surface;
+	const int width = MIN(self->frame_width, s->width * s->scale), height = MIN(self->frame_height, s->height * s->scale);
+	for (int row = 0; row < height; row++) {
+		uint32_t *window = s->pixels + (gsize)(s->y * s->scale + row) * s->stride + s->x * s->scale;
+		uint32_t *kept = self->frame + (gsize)row * self->frame_width;
+		memcpy(keep ? kept : window, keep ? window : kept, (gsize)width * 4);
+	}
+}
+
+static void view_size_frame(OrangeView *self, int width, int height)
+{
+	if (self->frame && self->frame_width == width && self->frame_height == height)
+		return;
+	g_free(self->frame);
+	self->frame = g_new0(uint32_t, (gsize)width * height);
+	self->frame_width = width;
+	self->frame_height = height;
 }
 
 /* Frames of the active view put on screen since the program started. */
@@ -380,18 +400,30 @@ guint64 orange_frames_shown(void)
 void orange_view_set_active(WPEView *view, gboolean active)
 {
 	OrangeView *self = ORANGE_VIEW(view);
+	const OrangeSurface *s = &ORANGE_DISPLAY(wpe_view_get_display(view))->surface;
+	const gboolean was = self->active;
 	self->active = active;
 	/* Hidden views are throttled by WebKit (timers, animation frames). */
 	wpe_view_set_visible(view, active);
-	if (active)
-		view_show_frame(self);
+	if (was && !active && self->drawn_width && self->drawn_height) {
+		view_size_frame(self, self->drawn_width, self->drawn_height);
+		view_copy(self, TRUE);
+	}
+	if (!active)
+		return;
+	if (!was) {
+		self->drawn_width = self->frame ? MIN(self->frame_width, s->width * s->scale) : 0;
+		self->drawn_height = self->frame ? MIN(self->frame_height, s->height * s->scale) : 0;
+		if (self->frame)
+			view_copy(self, FALSE);
+	}
+	view_clear_beyond(self);
+	ORANGE_DISPLAY(wpe_view_get_display(view))->commit(s->x, s->y, s->width, s->height);
 }
 
 static gboolean view_render_buffer(WPEView *view, WPEBuffer *buffer, const WPERectangle *damage, guint n_damage,
                                    GError **error)
 {
-	(void)damage;
-	(void)n_damage;
 	if (!WPE_IS_BUFFER_SHM(buffer)) {
 		g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "only shared-memory buffers");
 		return FALSE;
@@ -405,19 +437,39 @@ static gboolean view_render_buffer(WPEView *view, WPEBuffer *buffer, const WPERe
 	int source_width = wpe_buffer_get_width(buffer), source_height = wpe_buffer_get_height(buffer);
 	int width = MIN(source_width, s->width * s->scale), height = MIN(source_height, s->height * s->scale);
 	OrangeView *self = ORANGE_VIEW(view);
-	if (self->frame_width != width || self->frame_height != height) {
-		g_free(self->frame);
-		self->frame = g_new0(uint32_t, (gsize)width * height);
-		self->frame_width = width;
-		self->frame_height = height;
-	}
-	for (int row = 0; row < height && (gsize)(row + 1) * source_stride <= length; row++) {
-		/* ARGB8888 in memory order B, G, R, A: the same 32-bit value Peel
-		 * reads as 0x00RRGGBB once alpha is ignored. */
-		memcpy(self->frame + (gsize)row * width, data + (gsize)row * source_stride, (gsize)width * 4);
-	}
-	if (self->active) {
-		view_show_frame(self);
+	/* ARGB8888 in memory order B, G, R, A: the same 32-bit value Peel reads
+	 * as 0x00RRGGBB once alpha is ignored, so rows are copied as they are. */
+	if (!self->active) {
+		view_size_frame(self, width, height);
+		for (int row = 0; row < height && (gsize)(row + 1) * source_stride <= length; row++)
+			memcpy(self->frame + (gsize)row * width, data + (gsize)row * source_stride, (gsize)width * 4);
+	} else {
+		/* Straight into the window, and only what changed: a video on a page
+		 * changes its own rectangle 60 times a second, not the page. */
+		int left = 0, top = 0, right = width, bottom = height;
+		if (n_damage && self->drawn_width == width && self->drawn_height == height) {
+			left = width, top = height, right = 0, bottom = 0;
+			for (guint i = 0; i < n_damage; i++) {
+				left = MIN(left, damage[i].x);
+				top = MIN(top, damage[i].y);
+				right = MAX(right, damage[i].x + damage[i].width);
+				bottom = MAX(bottom, damage[i].y + damage[i].height);
+			}
+			/* Whole points, since the window's changes are told in points. */
+			left = MAX(left, 0) / s->scale * s->scale;
+			top = MAX(top, 0) / s->scale * s->scale;
+			right = MIN((right + s->scale - 1) / s->scale * s->scale, width);
+			bottom = MIN((bottom + s->scale - 1) / s->scale * s->scale, height);
+		}
+		if (right > left && bottom > top) {
+			for (int row = top; row < bottom && (gsize)(row + 1) * source_stride <= length; row++)
+				memcpy(s->pixels + (gsize)(s->y * s->scale + row) * s->stride + s->x * s->scale + left,
+				       data + (gsize)row * source_stride + (gsize)left * 4, (gsize)(right - left) * 4);
+			display->commit(s->x + left / s->scale, s->y + top / s->scale, (right - left + s->scale - 1) / s->scale,
+			                (bottom - top + s->scale - 1) / s->scale);
+		}
+		self->drawn_width = width;
+		self->drawn_height = height;
 		frames_shown++;
 	}
 

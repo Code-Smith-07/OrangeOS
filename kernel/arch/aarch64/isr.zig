@@ -98,10 +98,21 @@ export fn exceptionEntry(frame: *TrapFrame, slot: u64) callconv(.c) void {
     }
 }
 
+var profile_ticks: u64 = 0;
+
 fn interrupt(frame: *TrapFrame) void {
     const number = gic.acknowledge();
     if (number >= 1020) return; // nothing was waiting
-    if (number == apic.VECTOR_TIMER) apic.rearm();
+    if (number == apic.VECTOR_TIMER) {
+        apic.rearm();
+        const profile = @import("../../sched/profile.zig");
+        if (profile.enabled) {
+            const cpu_index = @import("percpu.zig").cpuIndex();
+            profile.sample(frame.pc, frame.x[30], cpu_index);
+            profile_ticks += @intFromBool(cpu_index == 0);
+            if (cpu_index == 0 and profile_ticks % 1024 == 0) profile.snapshot();
+        }
+    }
     // Before the handler, not after: the timer handler may switch threads
     // and not come back here for a long time.
     gic.done(number);

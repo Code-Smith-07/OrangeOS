@@ -228,9 +228,11 @@ pub fn open(o: Options) Error!Window {
     const flags = o.flags;
     // Seed starts services concurrently. Give the compositor time to publish
     // its port, without an unbounded wait when the display server is absent.
+    // Twenty seconds: on a computer busy with other work the desktop has
+    // taken more than three to start, and the Terminal had given up by then.
     const server = connect: {
         var attempts: usize = 0;
-        while (attempts < 150) : (attempts += 1) {
+        while (attempts < 1000) : (attempts += 1) {
             if (pulp.portConnect(proto.PORT)) |handle| break :connect handle else |_| {}
             pulp.sleepMs(20);
         }

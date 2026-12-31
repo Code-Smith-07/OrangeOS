@@ -19,6 +19,7 @@ pub const MAGIC_VALUE: u32 = 0x7472_6976; // "virt"
 
 pub const ID_NET: u32 = 1;
 pub const ID_BLOCK: u32 = 2;
+pub const ID_CONSOLE: u32 = 3;
 pub const ID_GPU: u32 = 16;
 pub const ID_INPUT: u32 = 18;
 pub const ID_SOUND: u32 = 25;
@@ -91,6 +92,11 @@ pub const Device = struct {
         self.reg(STATUS).* = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK;
         if (self.reg(STATUS).* & STATUS_FEATURES_OK == 0) return Error.Refused;
         return agreed;
+    }
+
+    /// Stop the device; it forgets its queues.
+    pub fn reset(self: Device) void {
+        self.reg(STATUS).* = 0;
     }
 
     /// The device may start using its queues.

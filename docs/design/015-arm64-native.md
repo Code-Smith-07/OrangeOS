@@ -1,6 +1,6 @@
 # 015: Orange OS on Arm64, at native speed on Apple Silicon
 
-Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. sound, C++ and Orange Browser work too (A5, 31 Dec 2026). Next: YouTube at 1080p (A6).
+Status: stages A0 to A4 done (17 Nov 2026): the whole desktop runs natively on Apple Silicon. sound, C++ and Orange Browser work too (A5, 31 Dec 2026). 1080p60 video plays without a dropped frame (A6), and the Mac launcher starts this system with the companion (A7).
 
 ## 1. Why
 
@@ -216,7 +216,7 @@ The PC's desktop suites on the Arm machine, natively (17 Nov 2026):
 | `files_smoke`, `files_ops_smoke` (with the data disk), `apps_smoke` | pass |
 | `menus_smoke`, `windows_smoke`, `spotlight_smoke` | pass |
 | `control_panel_smoke`, `dark_chrome_smoke`, `welcome_smoke`, `calendar_smoke` | pass |
-| `settings_smoke` | not yet: it needs the Mac bridge, which needs PCI on Arm (A7) |
+| `settings_smoke`, `host_bridge_smoke` (A7) | pass |
 
 `tools/arm_smoke.py`: 55 checks pass natively and emulated.
 
@@ -297,6 +297,57 @@ emulated PC: VP9 1,364 frames a second (about 71), H.264 1,607 (about 108).
 | `browser_profile_smoke` (cookies and storage across a reboot) | pass |
 | `media_smoke`, `input_smoke` | pass |
 
+### A6: smooth 1080p video (31 Dec 2026)
+
+`tools/video_perf.py` plays a clip made on this Mac (moving detail at
+YouTube's bit rate, with a tone) through Media Source Extensions at the size
+YouTube shows it, and counts. With `-Dcpu-profile` the kernel notes what
+each processor runs 1000 times a second and the tool names the functions;
+it can also list what every waiting thread waits in, and every connection.
+
+| Clip (M4, native) | Decoded | On screen | Dropped | Sound gaps | Processors idle |
+|---|---|---|---|---|---|
+| VP9 1080p60, 4 processors | 60.0 a second | 60.0 | 0 | none | 82 percent |
+| H.264 1080p60, 4 processors | 60.0 | 60.0 | 0 | none | 80 percent |
+| VP9 1080p60, 2 processors | 60.0 | 60.2 | 0 | none | 34 percent |
+| VP9 1440p60, 4 processors | 44.4 | 54.4 | 0 | none | 50 percent |
+| VP9 4K30, 4 processors | not usable | | | | |
+
+So the Arm browser's limit is 1920x1080 at 60 (the PC's stays 480p at 30;
+`/data/preferences/browser-video` overrides it). What it took:
+
+- The browser copied the whole page twice for every video frame, and the
+  desktop then composed all of it. It now copies only what WebKit says
+  changed, straight into the window. A hidden tab's page is kept when it is
+  hidden.
+- YouTube keeps a large blurred copy of the thumbnail behind its player,
+  covered by the video. Without a graphics chip it was blurred again for
+  every frame: half a processor. The browser leaves that element out on
+  youtube.com (`site_adjustments`).
+
+**YouTube itself.** The 1080p stream plays, at up to 57 frames a second on
+the full page. After about a dozen automated loads within an hour YouTube's
+servers answered every request after the first 20 seconds of film with 403,
+so tonight's later runs stop there. An earlier run had played 55 seconds.
+This looks like its protection against automated use; it is not worked
+around. Measure with `video_perf.py`, and load YouTube sparingly.
+
+Open: with no sound card at all, a page that starts many videos one after
+the other can freeze (seen once in a stress test).
+
+### A7: the everyday launcher (31 Dec 2026)
+
+- `scripts/run-desktop.sh` starts the Arm system on an Apple Silicon Mac,
+  with the PC system's data disk: documents, settings and cookies carry
+  over (the volume's format is the same). `ORANGE_ARCH=x86_64` starts the
+  PC system.
+- The companion's channel needs no PCI on Arm: `drivers/virtio/serial.zig`
+  speaks the protocol over `serial_pci.zig` or `serial_mmio.zig`, and the
+  launch key comes from fw_cfg's memory-mapped registers. Wi-Fi, Bluetooth,
+  battery, sound and brightness work as on the PC system
+  (`settings_smoke`, `host_bridge_smoke`).
+- Left for later: UEFI start, for UTM, VMware Fusion and Parallels.
+
 ### Found on the way
 
 - QEMU only places the device tree at the start of memory if the kernel
@@ -316,9 +367,6 @@ emulated PC: VP9 1,364 frames a second (about 71), H.264 1,607 (about 108).
 
 ### Limits, stated plainly
 
-- The Mac companion (real Wi-Fi, Bluetooth, battery, volume in the menu
-  bar) reaches the PC machine through a virtio-serial PCI device; the Arm
-  machine has no PCI yet, so its menu bar shows "?" there (A7).
 - Device completions and input are polled, not interrupt-driven.
 - Kernel thread stacks have no guard pages, on either processor.
 - Only QEMU's `virt` machine with GICv3.
@@ -336,8 +384,8 @@ honest guesses in working sessions, not promises.
 | A3 | Devices: virtio-blk, virtio-net, virtio-input (keyboard, mouse, tablet) on the memory-mapped transport. Still to come: PCI (for the companion bridge and other hypervisors, A7), virtio-sound (A6), interrupts instead of polling. | Disk, network and input tests on Arm | done 17 Nov 2026 |
 | A4 | The desktop: Peel and every app are Zig with no x86 code, so this is a rebuild for the Arm target plus the display path. | `desktop_smoke.py` and the rest on Arm | done 17 Nov 2026 |
 | A5 | The browser: rebuild the 27 libraries and WPE WebKit for `aarch64-linux-musl` with the same scripts (`tools/wpe/build_deps.py`, a second cross file). JavaScriptCore's Arm64 JIT is its best supported one, and its separated write/execute heap (our patch 0008) was written for Arm64 first. Many hours of compiling, about 18 GB of build tree. | `browser_smoke.py` on Arm | done 31 Dec 2026 |
-| A6 | YouTube again, natively: `tools/youtube_check.py` on Arm. Target (owner, 31 Dec 2026): at least 1080p at the film's own frame rate, film time equal to real time, no gaps in the sound. Raise the default video limit when measured. | The numbers in a table here | small |
-| A7 | Run it like an app: the Mac preview (`scripts/run-desktop.sh` and the companion) starts the Arm system; UEFI boot so UTM, VMware Fusion and Parallels can start it too. | The owner uses it | medium |
+| A6 | YouTube again, natively: `tools/youtube_check.py` on Arm. Target (owner, 31 Dec 2026): at least 1080p at the film's own frame rate, film time equal to real time, no gaps in the sound. Raise the default video limit when measured. | The numbers in section 4 | done 31 Dec 2026 on local clips; YouTube to be repeated |
+| A7 | Run it like an app: the Mac preview (`scripts/run-desktop.sh` and the companion) starts the Arm system; UEFI boot so UTM, VMware Fusion and Parallels can start it too. | The owner uses it | launcher done 31 Dec 2026; UEFI left |
 
 The x86 system stays the one for Intel and AMD computers, where it already
 runs at full speed under VirtualBox, VMware, KVM and Hyper-V. Since A1

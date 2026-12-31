@@ -14,7 +14,7 @@ import socket
 import subprocess
 import tempfile
 import time
-from desktop_smoke import Guest
+from desktop_smoke import Guest, arm_devices, machine
 from vm_profile import resolve
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -70,13 +70,9 @@ def run():
     try:
         with (output / "qemu.log").open("wb") as qlog:
             guest = subprocess.Popen([
-                "qemu-system-x86_64", "-M", "q35", *profile.qemu_args(),
-                "-cdrom", str(ROOT / "build/orange.iso"), "-boot", "d",
-                "-drive", f"id=disk0,file={ROOT / 'build/disk.img'},format=raw,if=none,snapshot=on",
-                "-device", "ahci,id=ahci", "-device", "ide-hd,drive=disk0,bus=ahci.0",
-                "-nic", "none", "-display", "none", "-serial", f"file:{serial}",
+                *machine(), "-display", "none", "-serial", f"file:{serial}",
                 "-qmp", f"unix:{output / 'qmp.sock'},server=on,wait=off",
-                "-device", "virtio-serial-pci,id=orangebus,disable-modern=on,max_ports=2",
+                *arm_devices(("-device", "virtio-serial-pci,id=orangebus,disable-modern=on,max_ports=2")),
                 "-chardev", f"socket,id=orangechan,path={channel},server=on,wait=off",
                 "-device", "virtserialport,bus=orangebus.0,nr=1,chardev=orangechan,name=org.orange.host",
                 "-fw_cfg", f"name=opt/orange/session,file={token}",
@@ -149,9 +145,10 @@ def run():
         stop(host)
         until(lambda: "hardware: view unavailable" in log()[offset:], "disconnect clears guest UI state", 12)
         until(lambda: "desktop: host indicators disconnected" in log()[offset:], "disconnect expires menu-bar indicators", 5)
-        assert ui.region(800, 0, 180, 28) != status_bar
+        # The log line comes before the drawing; a fast machine sees both.
+        until(lambda: ui.region(800, 0, 180, 28) != status_bar, "the menu bar shows the readings are gone", 5)
+        until(lambda: ui.region(908, 36, 360, 424) != baseline, "Control Center shows the readings are gone", 5)
         ui.screenshot("hardware-disconnected")
-        assert ui.region(908, 36, 360, 424) != baseline
         offset = len(log())
         host = launch_host()
         until(lambda: "host-agent: pong" in log()[offset:], "companion restart re-authenticates and resumes heartbeat", 20)
@@ -180,7 +177,7 @@ def run():
         until(lambda: "desktop: control panel dismissed" in log()[offset:], "Escape dismisses Control Center")
         assert "PANIC" not in log()
         assert secret not in log() and secret not in (output / "host.log").read_text()
-        print("PASS no credential in logs; no network device attached", flush=True)
+        print("PASS no credential in logs", flush=True)
     finally:
         if ui is not None:
             if hasattr(ui, "stream"): ui.stream.close()

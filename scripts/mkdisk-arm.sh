@@ -64,6 +64,7 @@ cat > "$ROOTFS/etc/seed.conf" <<'CONF'
 # <name> <path> <policy>   policy: once | respawn | essential
 peel    /bin/peel    essential
 host-agent /bin/host-agent once
+host-probe /bin/host-probe once
 greetd  /bin/greetd  respawn
 squeeze /bin/squeeze once
 grove   /bin/grove   once
@@ -91,6 +92,12 @@ if [ "${ORANGE_WPE_PROBES:-0}" = 1 ]; then
     fi
 fi
 
+# Programs built with their symbols (-Dwpe-symbols) are larger: grow to fit.
+NEEDED=$(($(du -sm "$ROOTFS" | cut -f1) * 11 / 10 + 32))
+if [ "$NEEDED" -gt "$FS_MIB" ]; then
+    DISK_MIB=$((DISK_MIB + NEEDED - FS_MIB))
+    FS_MIB=$NEEDED
+fi
 python3 tools/mkcitrusfs/mkcitrusfs.py "$FSIMG" "$ROOTFS" "$FS_MIB"
 python3 tools/mkdisk/mkdisk.py "$DISK" "$DISK_MIB" "$FSIMG"
 # The data disk (/data: Documents, settings, the browser's cookies). Kept

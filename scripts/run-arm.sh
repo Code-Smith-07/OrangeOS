@@ -50,8 +50,19 @@ if [ -z "$DISPLAY_ARG" ]; then
         # is hidden. QEMU runs from a small app bundle that keeps the
         # entitlement Apple's Hypervisor requires.
         DISPLAY_ARG=cocoa,show-cursor=off,full-screen=on,zoom-to-fit=on,zoom-interpolation=on
+        # The Mac's real Wi-Fi, battery, volume and so on.
+        . ./scripts/mac-bridge.sh
+        trap bridge_stop EXIT INT TERM
+        bridge_prepare
+        if [ -n "$BRIDGE_DIR" ]; then
+            # One argument a line; none of them holds a line break.
+            while IFS= read -r argument; do set -- "$@" "$argument"; done <<ARGUMENTS
+$(bridge_arguments virtio-serial-device,id=orangebus,max_ports=2)
+ARGUMENTS
+        fi
         # Sound through the Mac's output (the guest's /dev/audio).
-        set -- -audiodev coreaudio,id=snd0 -device virtio-sound-device,audiodev=snd0 "$@"
+        # One stream: playing. A second one would open the microphone.
+        set -- -audiodev coreaudio,id=snd0 -device virtio-sound-device,audiodev=snd0,streams=1 "$@"
         PREVIEW="build/OrangeOS Arm Preview.app/Contents/MacOS/orange-qemu"
         [ -x "$PREVIEW" ] || sh host/macos/bundle-preview.sh arm64 >/dev/null
         firmware="$(dirname "$(dirname "$(readlink -f "$(command -v qemu-system-aarch64)" 2>/dev/null || command -v qemu-system-aarch64)")")/share/qemu"
@@ -65,7 +76,7 @@ if [ -z "$DISPLAY_ARG" ]; then
 fi
 
 echo "run-arm: $ACCEL, $CPU processor model" >&2
-exec "$QEMU" \
+set -- \
     -M virt,gic-version=3 -accel "$ACCEL" -cpu "$CPU" \
     -smp "${ORANGE_VM_CPUS:-4}" -m "${ORANGE_VM_MEMORY:-3072}" \
     -global virtio-mmio.force-legacy=false -device virtio-gpu-device \
@@ -74,4 +85,12 @@ exec "$QEMU" \
     -device virtio-blk-device,drive=disk0 \
     -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
     -device virtio-keyboard-device -device "$POINTER" $DATA_ARGS \
-    -kernel "$KERNEL" "$@"
+    -rtc base=utc,clock=host -kernel "$KERNEL" "$@"
+if [ -z "${BRIDGE_DIR:-}" ]; then
+    exec "$QEMU" "$@"
+fi
+# With the companion this script stays, to stop it when the machine ends.
+"$QEMU" "$@" <&0 &
+qemu_pid=$!
+bridge_start
+wait "$qemu_pid"

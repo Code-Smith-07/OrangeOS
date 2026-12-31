@@ -134,6 +134,11 @@ var all_count: usize = 0;
 /// Program leaders in `all_tasks`.
 var process_records: usize = 0;
 
+/// For the profiler (sched/profile.zig), which reads without locking.
+pub fn taskAt(index: usize) ?*Task {
+    return all_tasks[index];
+}
+
 /// Caller holds the scheduler lock.
 fn registerTask(t: *Task) bool {
     const leader = isProgramLeader(t);

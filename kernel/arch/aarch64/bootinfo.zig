@@ -41,6 +41,9 @@ pub var uart_interrupt: ?u32 = null;
 pub var gic_distributor: ?u64 = null;
 pub var gic_redistributors: ?u64 = null;
 pub var rtc: ?u64 = null;
+/// QEMU's firmware configuration registers: small files the launcher hands
+/// over (the host bridge's credential, drivers/virtio/serial_mmio.zig).
+pub var fw_cfg_base: ?u64 = null;
 pub var virtio_base: ?u64 = null;
 pub var virtio_count: usize = 0;
 pub var memory_bytes: u64 = 0;
@@ -115,6 +118,8 @@ pub fn init(tree: *const fdt.Tree) bool {
         } else if (node.is("arm,pl011")) {
             device(node, &uart);
             uart_interrupt = sharedInterrupt(node);
+        } else if (node.is("qemu,fw-cfg-mmio")) {
+            device(node, &fw_cfg_base);
         } else if (node.is("arm,pl031")) {
             device(node, &rtc);
         } else if (node.is("arm,gic-v3")) {

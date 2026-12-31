@@ -90,6 +90,7 @@ pub fn build(b: *std.Build) void {
 
     const blk_test = b.option(bool, "blk-test", "Run block device tests at boot") orelse false;
     options.addOption(bool, "blk_test", blk_test);
+    options.addOption(bool, "cpu_profile", b.option(bool, "cpu-profile", "Sample what every processor runs, for tools/video_perf.py (Arm)") orelse false);
 
     const fs_test = b.option(bool, "fs-test", "Run filesystem tests at boot") orelse false;
     options.addOption(bool, "fs_test", fs_test);

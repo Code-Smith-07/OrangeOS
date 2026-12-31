@@ -175,9 +175,12 @@ fn scanDevices() void {
             virtio.ID_NET => if (virtio_net.init(dev)) console.ok("virtio-net found", .{}),
             virtio.ID_INPUT => if (virtio_input.init(dev)) console.ok("virtio-input device found", .{}),
             virtio.ID_SOUND => _ = virtio_sound.init(dev),
+            virtio.ID_CONSOLE => @import("drivers/virtio/serial_mmio.zig").adopt(dev),
             else => {},
         }
     }
+    // The Mac companion's channel, when the launcher made one.
+    @import("drivers/virtio/serial.zig").init();
 }
 
 /// Input is polled for now (the devices' interrupts come later): 1000 times

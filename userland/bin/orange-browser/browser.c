@@ -85,6 +85,7 @@ static struct {
 	WPEDisplay *display;
 	WebKitSettings *settings;
 	WebKitNetworkSession *session;
+	WebKitUserContentManager *adjustments;
 	Tab tabs[MAX_TABS];
 	int count, active;
 	GMainLoop *loop;
@@ -422,12 +423,38 @@ static void add_tab(WebKitWebView *web_view)
 }
 
 /* A new tab that loads `uri` and becomes active; NULL when full. */
+/* Site adjustments: decoration that costs a great deal without a graphics
+ * chip and that nobody sees. YouTube keeps a large blurred copy of the
+ * thumbnail behind its player, fully covered by the video; it was blurred
+ * again for every frame, which took half of a processor and held a 1080p
+ * video to about 20 frames a second. */
+static WebKitUserContentManager *site_adjustments(void)
+{
+	static const char *const youtube[] = { "https://*.youtube.com/*", NULL };
+	WebKitUserContentManager *manager = webkit_user_content_manager_new();
+	WebKitUserStyleSheet *sheet = webkit_user_style_sheet_new(".player-container-background-image { display: none !important; }",
+	                                                          WEBKIT_USER_CONTENT_INJECT_TOP_FRAME, WEBKIT_USER_STYLE_LEVEL_USER, youtube, NULL);
+	webkit_user_content_manager_add_style_sheet(manager, sheet);
+	webkit_user_style_sheet_unref(sheet);
+	/* Debug images: /etc/orange-browser/start.js runs in every page before
+	 * its own scripts (see run_inspector). */
+	char *script = NULL;
+	if (g_file_get_contents("/etc/orange-browser/start.js", &script, NULL, NULL)) {
+		WebKitUserScript *user_script = webkit_user_script_new(script, WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+		                                                       WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, NULL, NULL);
+		webkit_user_content_manager_add_script(manager, user_script);
+		webkit_user_script_unref(user_script);
+		g_free(script);
+	}
+	return manager;
+}
+
 static WebKitWebView *open_tab(const char *uri)
 {
 	if (browser.count == MAX_TABS)
 		return NULL;
 	WebKitWebView *web_view = g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", browser.display, "settings", browser.settings,
-	                                       "network-session", browser.session, NULL);
+	                                       "network-session", browser.session, "user-content-manager", browser.adjustments, NULL);
 	add_tab(web_view);
 	activate(browser.count - 1);
 	if (uri) {
@@ -447,7 +474,7 @@ static WebKitWebView *on_create(WebKitWebView *web_view, WebKitNavigationAction 
 	if (browser.count == MAX_TABS)
 		return NULL;
 	WebKitWebView *created = g_object_new(WEBKIT_TYPE_WEB_VIEW, "related-view", web_view, "display", browser.display,
-	                                      "settings", browser.settings, NULL);
+	                                      "settings", browser.settings, "user-content-manager", browser.adjustments, NULL);
 	add_tab(g_object_ref(created));
 	activate(browser.count - 1);
 	return created;
@@ -832,7 +859,12 @@ int main(int argc, char **argv)
 	 * than software decoding keeps up with under emulation. 480p at 30 is
 	 * smooth there. A faster machine can raise it, or remove it with
 	 * "none", in /data/preferences/browser-video (WIDTHxHEIGHT@RATE). */
+#ifdef __aarch64__
+	/* The Arm system runs directly on the processor (docs/design/015). */
+	const char *video_limit = "1920x1080@60";
+#else
 	const char *video_limit = "854x480@30";
+#endif
 	char *chosen = NULL;
 	if (g_file_get_contents("/data/preferences/browser-video", &chosen, NULL, NULL) && *g_strstrip(chosen))
 		video_limit = chosen;
@@ -878,10 +910,11 @@ int main(int argc, char **argv)
 		webkit_settings_set_enable_write_console_messages_to_stdout(browser.settings, TRUE);
 		g_timeout_add_seconds(5, report_frames, NULL);
 		/* GStreamer's warnings and errors, in the web process too. */
-		g_setenv("GST_DEBUG", "3", FALSE);
+		g_setenv("GST_DEBUG", "2", FALSE);
 	}
 	printf("orange-browser: user agent \"%s\"\n", webkit_settings_get_user_agent(browser.settings));
 	browser.session = webkit_network_session_new(data_dir, PROFILE "/cache");
+	browser.adjustments = site_adjustments();
 	/* Cookies in SQLite beside the rest of the website data. */
 	char *cookies = g_build_filename(data_dir, "cookies.sqlite", NULL);
 	webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(browser.session), cookies,

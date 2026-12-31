@@ -364,9 +364,11 @@ python3 tools/arm_smoke.py  # kernel, programs, devices, natively and emulated
 ```
 
 The PC's desktop suites run on it unchanged (`ORANGE_ARCH=arm64 python3
-tools/desktop_smoke.py`, after `zig build arm -Ddesktop-profile`). Sound
-and Orange Browser work there too (`-Dwpe-probes`, see 015). Not yet on Arm:
-the Mac hardware bridge. The plan, the numbers and the limits are in
+tools/desktop_smoke.py`, after `zig build arm -Ddesktop-profile`). Sound,
+the Mac's real hardware and Orange Browser (`-Dwpe-probes`, see 015) work
+there too, with 1080p video at 60 frames a second. On an Apple Silicon Mac
+`scripts/run-desktop.sh` starts this system. The plan, the numbers and the
+limits are in
 [015](docs/design/015-arm64-native.md); what we take from Parallels Desktop is
 in [016](docs/design/016-lessons-from-parallels.md).
 

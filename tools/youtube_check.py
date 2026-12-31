@@ -42,6 +42,8 @@ def main():
     ap.add_argument("--quality", default="", help="ask the player for small, medium, large or hd720")
     ap.add_argument("--settle", type=int, default=15, help="seconds to wait before clicking the player")
     ap.add_argument("--click", type=lambda v: tuple(int(n) for n in v.split(",")), default=(330, 300))
+    ap.add_argument("--threads-file", help="at the end, write what every web process thread is in (Arm, -Dcpu-profile)")
+    ap.add_argument("--pcap", help="record the machine's network traffic in this file")
     args = ap.parse_args()
     if args.cpus:
         os.environ["ORANGE_VM_CPUS"] = str(args.cpus)
@@ -65,7 +67,7 @@ def main():
         import subprocess
         subprocess.run([sys.executable, str(data.parents[1] / "tools/mkdata.py"), str(data), "--size-mib", "64"], check=True)
     # The Arm machine picks its own accelerator (native where it can).
-    g = Guest(extra_args=(*(() if arm else ("-accel", accel)), "-audiodev", f"wav,id=snd0,path={recording},out.frequency=48000",
+    g = Guest(extra_args=(*(("-object", f"filter-dump,id=dump0,netdev=n0,file={args.pcap}") if args.pcap else ()), *(() if arm else ("-accel", accel)), "-audiodev", f"wav,id=snd0,path={recording},out.frequency=48000",
                           "-device", "intel-hda", "-device", "hda-output,audiodev=snd0",
                           "-drive", f"id=data0,file={data},format=raw,if=none", "-device", "ide-hd,drive=data0,bus=ahci.1"))
     keys = {".": "dot", ":": "shift-semicolon", "/": "slash", "-": "minus", "_": "shift-minus", "?": "shift-slash", "=": "equal", "&": "shift-7", "#": "shift-3"}
@@ -130,12 +132,20 @@ def main():
             time.sleep(2)
             first = stats()
         print(f"player at start: {first}", flush=True)
+        from video_perf import Profiler
+        profiler = Profiler(g, work) if arm else None
+        if profiler:
+            profiler.start()
         started = time.time()
         mark = len(g.log())
         stills = []
         while time.time() - started < args.seconds:
             time.sleep(5)
             stills.append(g.region(300, 250, 360, 200))
+        if profiler:
+            profiler.stop()
+            if args.threads_file:
+                pathlib.Path(args.threads_file).write_text("\n".join(profiler.connections() + profiler.threads("WPENetworkProcess") + profiler.threads()))
         last = stats()
         print(f"player at end:   {last}", flush=True)
         g.screenshot("yt-1-playing")
@@ -191,6 +201,8 @@ def main():
     else:
         print("Sound: no recording")
     print(f"Player log: {qos} dropped-frame or lateness messages, {buffering} buffering messages" + (", A PROCESS CRASHED" if crashed else ""))
+    if profiler:
+        profiler.report(int(os.environ.get("ORANGE_VM_CPUS", "2")), 30)
     print(f"Evidence: {g.output} and {recording}")
 
 

@@ -58,7 +58,8 @@ def machine(disk_path=None):
 
 def arm_devices(extra_args):
     """On Arm, a disk the tests attach as a PC IDE drive becomes a virtio
-    disk, and the PC's HD Audio card a virtio sound card; everything else
+    disk, the PC's HD Audio card a virtio sound card, and the bridge's PCI
+    channel the memory-mapped one; everything else
     passes through unchanged."""
     if os.environ.get("ORANGE_ARCH", "x86_64") != "arm64":
         return list(extra_args)
@@ -69,6 +70,7 @@ def arm_devices(extra_args):
             continue
         a = re.sub(r"^ide-hd,drive=([^,]+),bus=ahci\.\d+$", r"virtio-blk-device,drive=\1", a)
         a = re.sub(r"^hda-output,audiodev=(.+)$", r"virtio-sound-device,audiodev=\1", a)
+        a = re.sub(r"^virtio-serial-pci,id=(\w+),disable-modern=on,", r"virtio-serial-device,id=\1,", a)
         out.append(a)
     return out
 

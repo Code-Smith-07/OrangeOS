@@ -39,6 +39,10 @@ if [ "${ORANGE_BROWSER_CONSOLE:-0}" = 1 ]; then
     if [ -n "${ORANGE_BROWSER_INSPECT:-}" ] && [ -f "$ORANGE_BROWSER_INSPECT" ]; then
         cp "$ORANGE_BROWSER_INSPECT" "$ROOTFS/etc/orange-browser/inspect.js"
     fi
+    # Runs in every page before its own scripts (ORANGE_BROWSER_START=file).
+    if [ -n "${ORANGE_BROWSER_START:-}" ] && [ -f "$ORANGE_BROWSER_START" ]; then
+        cp "$ORANGE_BROWSER_START" "$ROOTFS/etc/orange-browser/start.js"
+    fi
 fi
 # Content types by file name, for file:// URLs (GIO's xdgmime).
 mkdir -p "$ROOTFS/usr/share/mime"
