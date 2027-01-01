@@ -1,21 +1,30 @@
-# Daybreak SVG artwork
+# OrangeOS icons
 
-Original OrangeOS artwork: eight dimensional app icons and ten interface symbols.
-These are SVG paths, not emoji, icon-font glyphs or Apple assets.
+Artwork and symbols made for OrangeOS. No emoji, icon fonts or Apple assets.
 Licensed under the project's MIT license.
 
-Run `tools/iconconv/desktop_icons.py` to regenerate the checked-in RGBA atlas.
-App icons are baked at 192 px (96 logical points at 2×); interface symbols at
-48 px. The framebuffer renderer uses premultiplied-alpha bilinear sampling.
-The guest does not need an SVG parser, and ordinary builds do not need CairoSVG.
+| Folder | What it holds | How it is used |
+|---|---|---|
+| `art/` | Photoreal app icons (opaque squares) and objects such as the folder, document and Trash (transparent), 512 px | Shown in their own colours. The converter cuts every app icon to the same rounded shape and adds its edge light and soft shadow |
+| `symbols/` | Solid one-colour symbols on a 24-unit grid | Menu bar, toolbars, sidebars and Settings; the code chooses the colour |
+| `cursors/` | The pointer and the resize arrows | Drawn by the window server |
 
-On the development Mac, regenerate with an isolated build-only dependency:
+[BRIEF.md](BRIEF.md) is the full description the artwork was generated from:
+subject, size, shape and background of each file. `symbols/disk.svg` was added
+afterwards, by hand. [DESIGN.md](DESIGN.md) holds the rules of the family.
+
+## Rebuilding
+
+`tools/iconconv/desktop_icons.py` turns these files into
+`userland/libs/desktop-ui/icons.bin`, which is checked in, so an ordinary build
+needs none of this. On the development Mac:
 
 ```sh
-python3 -m pip install --target build/svg-tools 'CairoSVG==2.8.2'
+python3 -m pip install --target build/svg-tools 'CairoSVG==2.8.2' pillow numpy
 PYTHONPATH=build/svg-tools DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib \
   python3 tools/iconconv/desktop_icons.py
 ```
 
-The shared renderer's native tests draw every icon at 1x and 2x with clipping.
-The OS atlas preserves full RGBA gradients; it is not palette-quantized.
+To add an icon: put the file in its folder, then add its name at the same place
+in `TABLE` (the converter) and `Icon` (`userland/libs/desktop-ui/ui.zig`). The
+converter stops if the two lists differ.

@@ -153,6 +153,7 @@ def main():
         g.until(lambda: "files: listed /data/Trash: 1 entries" in g.log(), "the Trash holds the document")
         g.key("home")
         time.sleep(.4)
+        g.until(lambda: count(g, "desktop: trash full") == 1, "the dock shows a full Trash")
         g.screenshot("06-trash")
         # Put Back is the first toolbar action while in the Trash.
         search_x = 680 - 16 - 64 - 10 - 110
@@ -203,6 +204,7 @@ def main():
         g.key("ret")
         g.until(lambda: "files: emptied the Trash, 1 items" in g.log(), "Empty Trash deletes after asking")
         g.until(lambda: "files: listed /data/Trash: 0 entries" in g.log(), "the Trash is empty")
+        g.until(lambda: g.log().rfind("desktop: trash empty") > g.log().rfind("desktop: trash full"), "the dock shows an empty Trash again")
         print("PASS Empty Trash asks first, then deletes", flush=True)
         time.sleep(4)  # /data's periodic save
         g.monitor("stop")

@@ -15,7 +15,8 @@ pub const Color = struct {
 };
 const font = @import("typography");
 pub const textWidth = font.textWidth;
-pub const Icon = enum { welcome, terminal, clock, about, windows, appearance, files, trash, chevron_left, chevron_right, chevron_up, document, brand, controls, close, minimize, maximize, pointer, folder_orange, folder_green, folder_purple, folder_pink, folder_gold, wifi, bluetooth, speaker, sun, battery, battery_plain, sidebar_home, sidebar_apps, sidebar_system, sidebar_trash, menu_wifi, menu_bluetooth, menu_speaker, menu_controls, menu_battery, menu_battery_plain, menu_brand, dock_welcome, dock_terminal, dock_clock, dock_about, dock_windows, dock_appearance, dock_files, dock_trash, dock_browser, menu_search, search, dock_calculator, app_browser, cursor_resize_h, cursor_resize_v, cursor_resize_nwse, cursor_resize_nesw, dock_editor, dock_viewer, app_editor, app_viewer, app_calculator, menu_bell, sym_folder_plus, sym_pencil, sym_eye, sym_restore, sym_lock, sym_user, sym_image, sym_display, sym_clock, sym_keyboard, sym_info, sym_bell, sym_save, sym_plus, sym_minus, sidebar_documents, image_file };
+/// In the order tools/iconconv/desktop_icons.py bakes them (it checks).
+pub const Icon = enum { welcome, terminal, clock, about, windows, appearance, files, browser, editor, viewer, calculator, activity, trash, trash_full, folder, document, image_file, brand, chevron_left, chevron_right, chevron_up, close, minimize, maximize, search, wifi, bluetooth, speaker, sun, battery_charging, battery_plain, controls, sidebar_home, sidebar_apps, sidebar_system, sidebar_trash, sidebar_documents, sym_bell, sym_lock, sym_user, sym_display, sym_keyboard, sym_clock, sym_info, sym_eye, sym_pencil, sym_folder_plus, sym_restore, sym_save, sym_image, sym_disk, sym_plus, sym_minus, pointer, cursor_resize_h, cursor_resize_v, cursor_resize_nwse, cursor_resize_nesw };
 pub const Button = struct { id: u32, rect: Rect };
 
 /// The shared toolkit (docs/design/014, M2): one set of measured sizes and
@@ -360,50 +361,82 @@ pub fn gradient(s: *Surface, r: Rect, radius: i32, top: u32, bottom: u32) void {
 }
 
 const atlas = @embedFile("icons.bin");
+const SLOTS = 6;
+const HEADER = 4 + SLOTS * 8;
 fn u16at(at: usize) usize {
     return @as(usize, atlas[at]) | (@as(usize, atlas[at + 1]) << 8);
 }
 fn u32at(at: usize) usize {
     return u16at(at) | (u16at(at + 2) << 16);
 }
-fn spritePixel(offset: usize, width: usize, x: usize, y: usize) u32 {
-    const p = offset + (y * width + x) * 4;
-    return (@as(u32, atlas[p + 3]) << 24) | (@as(u32, atlas[p]) << 16) | (@as(u32, atlas[p + 1]) << 8) | atlas[p + 2];
+
+/// One size an icon is stored at.
+const Level = struct {
+    width: usize,
+    height: usize,
+    offset: usize,
+    /// A symbol's own colour (its pixels are alpha only), or null: artwork.
+    ink: ?u32,
+
+    fn pixel(self: Level, x: usize, y: usize) u32 {
+        if (self.ink) |ink| {
+            const a: u32 = atlas[self.offset + y * self.width + x];
+            return (a << 24) | (((ink >> 16) & 255) * a / 255) << 16 | (((ink >> 8) & 255) * a / 255) << 8 | (ink & 255) * a / 255;
+        }
+        const p = self.offset + (y * self.width + x) * 4;
+        return (@as(u32, atlas[p + 3]) << 24) | (@as(u32, atlas[p]) << 16) | (@as(u32, atlas[p + 1]) << 8) | atlas[p + 2];
+    }
+};
+
+/// The stored size to draw `physical` pixels from: the smallest that is at
+/// least as large, so nothing is enlarged while a larger one exists.
+fn levelFor(kind: Icon, physical: usize) Level {
+    const h = @as(usize, @intFromEnum(kind)) * HEADER;
+    const color: u32 = @intCast(u32at(h));
+    var best: usize = 0;
+    for (0..SLOTS) |i| {
+        const width = u16at(h + 4 + i * 8);
+        if (width == 0 or width < physical) break;
+        best = i;
+    }
+    const at = h + 4 + best * 8;
+    return .{ .width = u16at(at), .height = u16at(at + 2), .offset = u32at(at + 4), .ink = if (color == 0) null else color & 0xFFFFFF };
 }
+
 fn mix(a: u32, b: u32, t: u8) u32 {
     const alpha = ((a >> 24) * (255 - @as(u32, t)) + (b >> 24) * t) / 255;
     return (alpha << 24) | gfx.lerp(a, b, t);
 }
-/// SVG-derived RGBA sprites; sample at backing resolution, with
-/// premultiplied-alpha interpolation so transparent edges have no dark halo.
+/// An icon in its own colours. Premultiplied alpha throughout, so soft edges
+/// have no dark halo.
 pub fn icon(s: *const Surface, kind: Icon, x: i32, y: i32, size: i32) void {
     drawIcon(s, kind, x, y, size, null);
 }
-/// Use the original SVG's antialiased alpha mask with theme-aware ink.
+/// A symbol's shape in any colour.
 pub fn iconTint(s: *const Surface, kind: Icon, x: i32, y: i32, size: i32, color: u32) void {
     drawIcon(s, kind, x, y, size, color);
 }
 fn drawIcon(s: *const Surface, kind: Icon, x: i32, y: i32, size: i32, tint: ?u32) void {
     if (size <= 0) return;
-    const h = @as(usize, @intFromEnum(kind)) * 8;
-    const width = u16at(h);
-    const height = u16at(h + 2);
-    const offset = u32at(h + 4);
     const r = Rect.intersect(Rect.intersect(.{ .x = x, .y = y, .w = size, .h = size }, s.clip), .{ .x = 0, .y = 0, .w = s.width, .h = s.height });
     const physical = size * s.scale;
+    const level = levelFor(kind, @intCast(physical));
+    const exact = level.width == physical and level.height == physical;
     var yy = r.y * s.scale;
     while (yy < r.bottom() * s.scale) : (yy += 1) {
-        const sy: usize = @intCast(@max(0, @divTrunc((2 * (yy - y * s.scale) + 1) * @as(i32, @intCast(height)) * 128, physical) - 128));
-        const y0 = @min(height - 1, sy >> 8);
-        const y1 = @min(height - 1, y0 + 1);
+        const sy: usize = @intCast(@max(0, @divTrunc((2 * (yy - y * s.scale) + 1) * @as(i32, @intCast(level.height)) * 128, physical) - 128));
+        const y0 = @min(level.height - 1, sy >> 8);
+        const y1 = @min(level.height - 1, y0 + 1);
         var xx = r.x * s.scale;
         while (xx < r.right() * s.scale) : (xx += 1) {
-            const sx: usize = @intCast(@max(0, @divTrunc((2 * (xx - x * s.scale) + 1) * @as(i32, @intCast(width)) * 128, physical) - 128));
-            const x0 = @min(width - 1, sx >> 8);
-            const x1 = @min(width - 1, x0 + 1);
-            const top = mix(spritePixel(offset, width, x0, y0), spritePixel(offset, width, x1, y0), @truncate(sx));
-            const bottom = mix(spritePixel(offset, width, x0, y1), spritePixel(offset, width, x1, y1), @truncate(sx));
-            const p = mix(top, bottom, @truncate(sy));
+            const p = if (exact) level.pixel(@intCast(xx - x * s.scale), @intCast(yy - y * s.scale)) else between: {
+                const sx: usize = @intCast(@max(0, @divTrunc((2 * (xx - x * s.scale) + 1) * @as(i32, @intCast(level.width)) * 128, physical) - 128));
+                const x0 = @min(level.width - 1, sx >> 8);
+                const x1 = @min(level.width - 1, x0 + 1);
+                const top = mix(level.pixel(x0, y0), level.pixel(x1, y0), @truncate(sx));
+                const bottom = mix(level.pixel(x0, y1), level.pixel(x1, y1), @truncate(sx));
+                break :between mix(top, bottom, @truncate(sy));
+            };
             const alpha = p >> 24;
             if (alpha == 0) continue;
             const bg = s.getPhysical(xx, yy);
@@ -419,6 +452,32 @@ fn drawIcon(s: *const Surface, kind: Icon, x: i32, y: i32, size: i32, tint: ?u32
     }
 }
 
+/// A battery with its charge drawn inside; with a bolt instead while the
+/// computer is on power. `percent` null (not known) leaves it empty.
+pub fn battery(s: *const Surface, x: i32, y: i32, size: i32, percent: ?u8, on_power: bool, color: u32) void {
+    iconTint(s, if (on_power) .battery_charging else .battery_plain, x, y, size, color);
+    const charge = percent orelse return;
+    if (on_power or charge == 0) return;
+    // The inside of symbols/battery.svg, in its units (the drawing is shown
+    // from unit 1 to 23): 5 to 16 across, 9 to 15 down.
+    const physical = size * s.scale;
+    const left = x * s.scale + @divTrunc(4 * physical + 11, 22);
+    const right = x * s.scale + @divTrunc(15 * physical + 11, 22);
+    const top = y * s.scale + @divTrunc(8 * physical + 11, 22);
+    const bottom = y * s.scale + @divTrunc(14 * physical + 11, 22);
+    const end = left + @max(1, @divTrunc((right - left) * @min(charge, 100) + 50, 100));
+    const ink: u32 = if (charge <= 20) 0xE0342B else color;
+    var yy = top;
+    while (yy < bottom) : (yy += 1) {
+        var xx = left;
+        while (xx < end) : (xx += 1) {
+            const px = @divFloor(xx, s.scale);
+            const py = @divFloor(yy, s.scale);
+            if (s.clip.contains(px, py) and px >= 0 and py >= 0 and px < s.width and py < s.height) s.putPhysical(xx, yy, ink);
+        }
+    }
+}
+
 pub fn label(s: *const Surface, str: []const u8, x: i32, y: i32, scale: i32, color: u32) void {
     font.drawText(s, str, x, y, scale, color);
 }
@@ -428,23 +487,35 @@ pub fn monoLabel(s: *const Surface, str: []const u8, x: i32, y: i32, color: u32)
     for (str, 0..) |ch, i| font.drawMono(s, ch, x + @as(i32, @intCast(i)) * 8, y, color);
 }
 
-test "menu symbols match exact Retina output dimensions" {
+test "every icon is stored at the sizes it is shown at" {
     const std = @import("std");
-    for ([_]Icon{ .menu_wifi, .menu_bluetooth, .menu_speaker, .menu_controls, .menu_brand, .menu_battery, .menu_battery_plain }) |kind| {
-        const expected: usize = if (kind == .menu_battery or kind == .menu_battery_plain) 46 else 40;
-        const h = @as(usize, @intFromEnum(kind)) * 8;
-        try std.testing.expectEqual(expected, u16at(h));
-        try std.testing.expectEqual(expected, u16at(h + 2));
+    // The dock at 2x, Spotlight, and small symbols are drawn pixel for pixel.
+    for ([_]Icon{ .welcome, .terminal, .clock, .about, .windows, .appearance, .files, .browser, .editor, .viewer, .calculator, .activity, .trash, .trash_full }) |kind| {
+        try std.testing.expectEqual(@as(usize, 88), levelFor(kind, 88).width);
+        try std.testing.expectEqual(@as(usize, 60), levelFor(kind, 60).width);
+    }
+    for ([_]Icon{ .wifi, .search, .controls, .sym_bell, .battery_plain }) |kind| try std.testing.expectEqual(@as(usize, 40), levelFor(kind, 40).width);
+    inline for (std.meta.tags(Icon)) |kind| {
+        // Larger than any stored size uses the largest; levels never grow.
+        const largest = levelFor(kind, 4000).width;
+        try std.testing.expectEqual(largest, levelFor(kind, largest).width);
+        try std.testing.expect(levelFor(kind, 1).width <= largest);
     }
 }
 
-test "dock icons use prefiltered 88-pixel artwork, not runtime minification" {
+test "a battery shows its charge inside its outline" {
     const std = @import("std");
-    for ([_]Icon{ .dock_welcome, .dock_terminal, .dock_clock, .dock_about, .dock_windows, .dock_appearance, .dock_files, .dock_trash, .dock_browser }) |kind| {
-        const h = @as(usize, @intFromEnum(kind)) * 8;
-        try std.testing.expectEqual(@as(usize, 88), u16at(h));
-        try std.testing.expectEqual(@as(usize, 88), u16at(h + 2));
+    var pixels: [48 * 48]u32 = undefined;
+    var counts: [3]usize = undefined;
+    for ([_]?u8{ null, 50, 100 }, 0..) |charge, i| {
+        @memset(&pixels, 0xFFFFFF);
+        var s = Surface{ .pixels = &pixels, .width = 24, .height = 24, .stride = 48, .scale = 2 };
+        s.setClip(.{ .x = 0, .y = 0, .w = 24, .h = 24 });
+        battery(&s, 0, 0, 24, charge, false, 0x000000);
+        counts[i] = 0;
+        for (pixels) |p| counts[i] += @intFromBool(p == 0);
     }
+    try std.testing.expect(counts[0] < counts[1] and counts[1] < counts[2]);
 }
 
 test "monochrome SVG symbols preserve alpha and theme contrast" {

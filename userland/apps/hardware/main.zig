@@ -63,7 +63,7 @@ fn paint(win: *const libpeel.Window, state: model.Model, region: ui.Rect) void {
     const c = colors();
     s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, c.canvas);
     card(&s, .{ .x = 12, .y = 12, .w = 204, .h = 130 });
-    for ([_][]const u8{ "Wi-Fi", "Bluetooth" }, [_]ui.Icon{ .menu_wifi, .menu_bluetooth }, 0..) |title, icon, i| {
+    for ([_][]const u8{ "Wi-Fi", "Bluetooth" }, [_]ui.Icon{ .wifi, .bluetooth }, 0..) |title, icon, i| {
         const y: i32 = 25 + @as(i32, @intCast(i)) * 56;
         s.circle(42, y + 16, 17, if (state.rows[i].reading == .on) 0x0787F9 else c.track);
         ui.iconTint(&s, icon, 32, y + 6, 20, 0xFFFFFF);
@@ -79,7 +79,7 @@ fn paint(win: *const libpeel.Window, state: model.Model, region: ui.Rect) void {
         s.setClip(region);
     }
     card(&s, .{ .x = 226, .y = 12, .w = 122, .h = 130 });
-    ui.iconTint(&s, if (state.rows[4].power == true) .menu_battery else .menu_battery_plain, 242, 27, 32, c.ink);
+    ui.battery(&s, 242, 27, 34, if (state.rows[4].reading == .percent) state.rows[4].reading.percent else null, state.rows[4].power == true, c.ink);
     var battery_buf: [48]u8 = undefined;
     ui.label(&s, "Battery", 242, 72, 1, c.ink);
     s.setClip(ui.Rect.intersect(region, .{ .x = 240, .y = 93, .w = 102, .h = 18 }));
@@ -100,7 +100,7 @@ fn paint(win: *const libpeel.Window, state: model.Model, region: ui.Rect) void {
             const thumb = SLIDER_X + @divTrunc(SLIDER_W * @as(i32, value), 100);
             s.rounded(.{ .x = 24, .y = r.y + 36, .w = thumb - 12, .h = 26 }, 13, if (enabled) 0xF7F9FC else 0x98A4B2, 255);
             s.circle(thumb, r.y + 49, 12, if (enabled) 0xFFFFFF else 0xC4CDD7);
-            ui.iconTint(&s, if (i == 0) .sun else .menu_speaker, 31, r.y + 41, 16, 0x647183);
+            ui.iconTint(&s, if (i == 0) .sun else .speaker, 31, r.y + 41, 16, 0x647183);
             s.setClip(ui.Rect.intersect(region, .{ .x = 26, .y = r.y + 69, .w = 308, .h = 18 }));
             ui.label(&s, if (previews[i] != null) "Release to apply" else if (messages[i].len != 0) messages[i] else if (enabled) (if (i == 0) "Built-in display / minimum 5%" else "Mac sound output") else "Allow control in Mac companion menu", 26, r.y + 71, 1, c.muted);
             s.setClip(region);

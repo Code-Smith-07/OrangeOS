@@ -1128,6 +1128,18 @@ fn paintTilePreview(clip: Rect) void {
     screen.rounded(.{ .x = r.x + 2, .y = r.y + 2, .w = r.w - 4, .h = r.h - 4 }, 10, gfx.lerp(theme.accent, 0xFFFFFF, 40), 110);
 }
 
+var files_was_open = false;
+/// Is something in the Trash (on the data disk, where Files keeps it)?
+fn trashHolds() bool {
+    var entries: [4]pulp.DirEntry = undefined;
+    const n = pulp.readdir("/data/Trash", &entries) catch return false;
+    for (entries[0..n]) |*e| {
+        const name = e.nameSlice();
+        if (name.len > 0 and name[0] != '.') return true;
+    }
+    return false;
+}
+
 /// Publish an already-composited rectangle to the visible framebuffer.
 fn present(area: Rect) void {
     const clip = Rect.intersect(area, .{ .x = 0, .y = 0, .w = screen.width, .h = screen.height });
@@ -2501,7 +2513,7 @@ export fn _start() callconv(.c) noreturn {
             }
             if (!shell.host.eql(host)) {
                 shell.host = host;
-                addDamage(.{ .x = screen.width - 480, .y = 0, .w = 180, .h = desktop.BAR_H });
+                addDamage(.{ .x = screen.width - 494, .y = 0, .w = 194, .h = desktop.BAR_H });
                 if (pulp.desktop_profile) pulp.print("desktop: host indicators {s}\n", .{@tagName(host.connection)});
             }
         }
@@ -2513,6 +2525,15 @@ export fn _start() callconv(.c) noreturn {
             const minute_changed = seconds == null or shell.seconds == null or seconds.? / 60 != shell.seconds.? / 60;
             shell.seconds = seconds;
             addDamage(.{ .x = screen.width - 330, .y = 0, .w = 330, .h = desktop.BAR_H });
+            // Only Files changes the Trash. Looking can wait for a busy disk,
+            // and the pointer waits with it, so otherwise once a minute.
+            const files_open = shell.running[4] or shell.running[5];
+            if ((files_open or files_was_open or minute_changed) and trashHolds() != shell.trash_full) {
+                shell.trash_full = !shell.trash_full;
+                addDamage(desktop.dockRect(&screen));
+                if (pulp.desktop_profile) pulp.print("desktop: trash {s}\n", .{if (shell.trash_full) "full" else "empty"});
+            }
+            files_was_open = files_open;
             // The lock screen's clock shows minutes.
             if (lock.active and minute_changed) addDamage(.{ .x = 0, .y = 0, .w = screen.width, .h = @divTrunc(screen.height, 2) });
         }

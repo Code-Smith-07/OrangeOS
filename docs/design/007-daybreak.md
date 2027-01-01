@@ -229,11 +229,12 @@ The buddy allocator now supports 16 MiB blocks and the shared-memory cap is
 
 ### Shared artwork, Files, and Trash
 
-`assets/icons/*.svg` contains original app and interface artwork, not Apple
-assets or Unicode emoji. `tools/iconconv/desktop_icons.py` bakes it at 192 px
-for apps and 48 px for interface symbols into the checked-in 1.21 MiB RGBA
-atlas. Full colour avoids palette banding; premultiplied-alpha bilinear sampling
-preserves transparent antialiased edges. Normal builds do not require CairoSVG.
+`assets/icons` contains original photoreal artwork (`art/`) and solid symbols
+(`symbols/`), not Apple assets or Unicode emoji; its README says how they are
+made. `tools/iconconv/desktop_icons.py` bakes each at the sizes it is shown at
+into one checked-in file, so icons are drawn pixel for pixel, never shrunk by
+the guest. Artwork is premultiplied RGBA; symbols are alpha only and take their
+colour from the code. Normal builds need neither CairoSVG nor Pillow.
 `userland/libs/desktop-ui/ui.zig` draws the artwork and supplies press/release
 capture shared by Welcome, About, and Files/Trash. Inter uses medium weight
 500; JetBrains Mono remains the terminal face. Neither font is Apple's

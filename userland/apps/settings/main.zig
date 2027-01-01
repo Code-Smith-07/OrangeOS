@@ -35,7 +35,7 @@ const PANES = [_]PaneInfo{
     .{ .name = "Lock Screen", .icon = .sym_lock, .tint = 0x8A8F98 },
     .{ .name = "Date & Time", .icon = .sym_clock, .tint = 0xF28A1E },
     .{ .name = "Keyboard", .icon = .sym_keyboard, .tint = 0x8A8F98 },
-    .{ .name = "Storage", .icon = .sym_image, .tint = 0x6C7A91 },
+    .{ .name = "Storage", .icon = .sym_disk, .tint = 0x6C7A91 },
     .{ .name = "About", .icon = .sym_info, .tint = 0x8A8F98 },
 };
 

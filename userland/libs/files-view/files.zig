@@ -89,7 +89,7 @@ fn isImage(name: []const u8) bool {
 fn entryIcon(index: usize) ui.Icon {
     const e = &entries[index];
     const name = e.nameSlice();
-    if (e.isDir()) return if (std.mem.eql(u8, name, "Trash")) .trash else .files;
+    if (e.isDir()) return if (std.mem.eql(u8, name, "Trash")) .trash else .folder;
     return if (isImage(name)) .image_file else .document;
 }
 fn kindText(index: usize) []const u8 {
@@ -891,7 +891,7 @@ fn paintLook(s: *ui.Surface, area: ui.Rect) void {
             status = std.fmt.bufPrint(&status_buf, "{d} x {d} pixels / {s}", .{ p.img.width, p.img.height, model.sizeText(look_size, &size_buf) }) catch "";
         },
         .folder => {
-            ui.icon(s, .files, box.x + @divTrunc(box.w - 96, 2), box.y + @max(12, @divTrunc(box.h - 150, 2)), 96);
+            ui.icon(s, .folder, box.x + @divTrunc(box.w - 96, 2), box.y + @max(12, @divTrunc(box.h - 150, 2)), 96);
             var buf: [48]u8 = undefined;
             const t = std.fmt.bufPrint(&buf, "{d} {s}", .{ look_items, if (look_items == 1) "item" else "items" }) catch "";
             ui.label(s, t, box.x + @divTrunc(box.w - ui.textWidth(t, 1), 2), box.y + @max(12, @divTrunc(box.h - 150, 2)) + 116, 1, 0x556378);
@@ -1017,7 +1017,7 @@ fn paint(area: ui.Rect) void {
     } else if (message.len > 0) {
         centeredLabel(&s, message, BAR + 91, 1, 0xB05251);
     } else if (count == 0) {
-        ui.icon(&s, if (trash) .trash else .files, c.x + @divTrunc(c.w - 86, 2), BAR + 79, 86);
+        ui.icon(&s, if (trash) .trash else .folder, c.x + @divTrunc(c.w - 86, 2), BAR + 79, 86);
         centeredLabel(&s, if (query.len > 0) "No matches" else if (trash) "Trash is empty" else "An empty folder", BAR + 186, 2, 0x253247);
         centeredLabel(&s, if (query.len > 0) "Try another name. Esc clears the search." else if (trash) "Items you move to the Trash appear here." else if (writableHere()) "Use New Folder, or save a document here." else "There are no items to show here.", BAR + 232, 1, 0x778397);
     } else paintItems(&s, area);

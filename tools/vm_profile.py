@@ -8,7 +8,32 @@ import argparse
 from dataclasses import asdict, dataclass
 import json
 import os
+import pathlib
 import re
+import shutil
+import tempfile
+import time
+
+# What tests leave behind (pictures, logs, copies of disks) and the temporary
+# disks QEMU writes belong beside the project, not in the computer's own
+# temporary folder: a few hundred runs filled the owner's internal disk. The
+# name is short because socket paths there may not pass 103 characters.
+# Anything older than three days goes.
+TEST_OUTPUT = pathlib.Path(__file__).resolve().parents[1] / "build/tests"
+
+
+def use_test_output():
+    TEST_OUTPUT.mkdir(parents=True, exist_ok=True)
+    for old in TEST_OUTPUT.glob("orange-*"):
+        try:
+            if time.time() - old.stat().st_mtime > 3 * 86400:
+                shutil.rmtree(old, ignore_errors=True)
+        except OSError:
+            pass  # Another test run got there first.
+    os.environ["TMPDIR"] = tempfile.tempdir = str(TEST_OUTPUT)
+
+
+use_test_output()
 
 
 @dataclass(frozen=True)

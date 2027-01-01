@@ -197,7 +197,7 @@ fn paint() void {
         appkit.drawImage(&s, &p.img, dest);
         s.setClip(.{ .x = 0, .y = 0, .w = W, .h = H });
     } else {
-        ui.icon(&s, .dock_viewer, @divTrunc(W - 72, 2), c.y + @max(16, @divTrunc(c.h - 150, 2)), 72);
+        ui.icon(&s, .viewer, @divTrunc(W - 72, 2), c.y + @max(16, @divTrunc(c.h - 150, 2)), 72);
         const text = if (problem.len > 0) problem else "Open a picture from Files to see it here.";
         const shown = ui.fitting(text, W - 48);
         ui.label(&s, shown, @divTrunc(W - ui.textWidth(shown, 1), 2), c.y + @max(16, @divTrunc(c.h - 150, 2)) + 96, 1, if (problem.len > 0) 0xB05251 else T.secondary);

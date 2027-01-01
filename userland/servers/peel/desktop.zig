@@ -100,6 +100,8 @@ pub const State = struct {
     notice: []const u8 = "",
     host: host_model.Model = .{},
     controls_open: bool = false,
+    /// Something is in the Trash.
+    trash_full: bool = false,
     /// Spotlight: what was typed, what it found, and the highlighted row.
     query: []const u8 = "",
     results: []const spotlight.Result = &.{},
@@ -170,7 +172,7 @@ const COLORS = [_]u32{ 0xFF9258, 0x7879F1, 0xFF5B86, 0x39CFC0, 0x63B5FF, 0xA895F
 // The dock: apps, then Mission Control and Settings, then Trash.
 const LABELS = [_][]const u8{ "Files", "Welcome", "Terminal", "Clock", "About", "Browser", "Text Editor", "Calculator", "Image Viewer", "Mission Control", "Settings", "Trash" };
 const DOCK_ACTIONS = [_]u16{ Action.files, Action.home, Action.terminal, Action.clock, Action.about, Action.browser, Action.editor, Action.calculator, Action.viewer, Action.overview, Action.settings_app, Action.trash };
-const DOCK_ICONS = [_]ui.Icon{ .dock_files, .dock_welcome, .dock_terminal, .dock_clock, .dock_about, .dock_browser, .dock_editor, .dock_calculator, .dock_viewer, .dock_windows, .dock_appearance, .dock_trash };
+const DOCK_ICONS = [_]ui.Icon{ .files, .welcome, .terminal, .clock, .about, .browser, .editor, .calculator, .viewer, .windows, .appearance, .trash };
 const DOCK_APPS = [_]?usize{ 4, 0, 1, 2, 3, 7, 8, 10, 9, null, 11, 5 };
 const DOCK_W: i32 = 16 + 12 * 76 + 24;
 // Clean assets derived from the three approved concepts. The BMP resources
@@ -689,7 +691,7 @@ pub fn paint(s: *const Surface, state: *const State) void {
     bar_material.paint(s, .{ .x = 0, .y = 0, .w = s.width, .h = BAR_H }, 0, active_theme.bar, 222);
     // The Orange menu, the front app's name, then its menus (M7).
     if (state.popup == .menu) s.rounded(.{ .x = 8, .y = 2, .w = 30, .h = BAR_H - 4 }, 5, INK, 26);
-    ui.icon(s, .menu_brand, 13, 4, 20);
+    ui.icon(s, .brand, 13, 4, 20);
     font.drawMenu(s, state.app_name, 46, 10, INK);
     if (state.bar) |bar| for (bar.menus[0..bar.count], 0..) |m, i| {
         const r = menuTitle(s, state, i);
@@ -706,15 +708,15 @@ pub fn paint(s: *const Surface, state: *const State) void {
         font.drawMenu(s, label, s.width - font.menuWidth(label, s.scale) - 18, 10, INK);
     } else font.drawMenu(s, "Clock unavailable", s.width - 180, 10, INK);
     if (state.popup == .spotlight) s.rounded(searchButton(s), 5, INK, 26);
-    ui.iconTint(s, .menu_search, searchButton(s).x + 4, 4, 20, INK);
+    ui.iconTint(s, .search, searchButton(s).x + 4, 4, 20, INK);
     if (state.popup == .notifications) s.rounded(bellButton(s), 5, INK, 26);
-    ui.iconTint(s, .menu_bell, bellButton(s).x + 4, 4, 20, INK);
+    ui.iconTint(s, .sym_bell, bellButton(s).x + 4, 4, 20, INK);
     if (state.notes) |store| if (store.unread > 0) {
         // An unread dot, in the accent colour.
         s.circle(bellButton(s).x + 20, 8, 3, ACCENT);
     };
     if (state.controls_open) s.rounded(.{ .x = s.width - 282, .y = 2, .w = 28, .h = 24 }, 5, INK, 26);
-    ui.iconTint(s, .menu_controls, s.width - 278, 4, 20, INK);
+    ui.iconTint(s, .controls, s.width - 278, 4, 20, INK);
     paintHostStatus(s, state);
 
     const dock = dockRect(s);
@@ -729,7 +731,7 @@ pub fn paint(s: *const Surface, state: *const State) void {
         const r = dockItem(s, i);
         const hovered = state.hover == action;
         // Fixed optical size avoids abrupt magnification jumps on pointer entry.
-        ui.icon(&drawing, DOCK_ICONS[i], r.x + 14, r.y + 3, 44);
+        ui.icon(&drawing, if (action == Action.trash and state.trash_full) .trash_full else DOCK_ICONS[i], r.x + 14, r.y + 3, 44);
         if (DOCK_APPS[i]) |app| if (state.running[app]) {
             s.circle(r.x + 36, r.y + 51, 1, INK);
         };
@@ -964,24 +966,24 @@ pub fn lockTypingRect(s: *const Surface) Rect {
 
 fn glyphIcon(g: spotlight.Glyph) ui.Icon {
     return switch (g) {
-        .editor => .dock_editor,
-        .viewer => .dock_viewer,
-        .settings => .dock_appearance,
+        .editor => .editor,
+        .viewer => .viewer,
+        .settings => .appearance,
         .lock => .sym_lock,
         .document => .document,
-        .folder => .folder_orange,
+        .folder => .folder,
         .image => .image_file,
-        .files => .dock_files,
-        .welcome => .dock_welcome,
-        .terminal => .dock_terminal,
-        .clock, .calendar => .dock_clock,
-        .about => .dock_about,
-        .browser => .dock_browser,
+        .files => .files,
+        .welcome => .welcome,
+        .terminal => .terminal,
+        .clock, .calendar => .clock,
+        .about => .about,
+        .browser => .browser,
         .controls => .controls,
-        .trash => .dock_trash,
-        .appearance => .dock_appearance,
-        .windows, .desktop => .dock_windows,
-        .calculator => .dock_calculator,
+        .trash => .trash,
+        .appearance => .appearance,
+        .windows, .desktop => .windows,
+        .calculator => .calculator,
     };
 }
 
@@ -1044,7 +1046,12 @@ fn paintSpotlight(s: *const Surface, state: *const State, p: Rect) void {
         const chosen = i == state.selected;
         const hovered = state.hover == Action.result + i;
         if (chosen) s.rounded(r, 8, ACCENT, 255) else if (hovered) s.rounded(r, 8, active_theme.hover, 200);
-        ui.icon(s, glyphIcon(result.glyph), r.x + 10, r.y + 7, 30);
+        const picture = glyphIcon(result.glyph);
+        switch (result.glyph) {
+            // Symbols take the row's colour; the rest is artwork.
+            .lock, .controls => ui.iconTint(s, picture, r.x + 13, r.y + 10, 24, if (chosen) 0xFFFFFF else MUTED),
+            else => ui.icon(s, picture, r.x + 10, r.y + 7, 30),
+        }
         const title_color: u32 = if (chosen) 0xFFFFFF else INK;
         const sub_color: u32 = if (chosen) 0xE6F0FF else MUTED;
         const hint: []const u8 = switch (result.kind) {
@@ -1069,11 +1076,11 @@ fn switcherIcon(app: usize) ui.Icon {
         3 => .about,
         4 => .files,
         5 => .trash,
-        8 => .app_editor,
-        9 => .app_viewer,
-        10 => .app_calculator,
+        8 => .editor,
+        9 => .viewer,
+        10 => .calculator,
         11 => .appearance,
-        else => .app_browser,
+        else => .browser,
     };
 }
 
@@ -1095,8 +1102,8 @@ fn paintSwitcher(s: *const Surface, state: *const State, p: Rect) void {
 /// internet link or paired device. Unknown/stale readings get a question mark.
 fn paintHostStatus(s: *const Surface, state: *const State) void {
     if (s.width < 1160) return; // Preserve usable menus on narrower modes.
-    const x = s.width - 472;
-    for ([_]usize{ 0, 1, 3 }, [_]ui.Icon{ .menu_wifi, .menu_bluetooth, .menu_speaker }, 0..) |row_index, icon, i| {
+    const x = s.width - 486; // "100%" ends clear of the magnifier
+    for ([_]usize{ 0, 1, 3 }, [_]ui.Icon{ .wifi, .bluetooth, .speaker }, 0..) |row_index, icon, i| {
         const row = state.host.rows[row_index];
         const px = x + @as(i32, @intCast(i)) * 32;
         const unknown = state.host.connection != .fresh or row.reading == .status;
@@ -1105,7 +1112,8 @@ fn paintHostStatus(s: *const Surface, state: *const State) void {
         if (unknown) font.drawMenu(s, "?", px + 17, 10, MUTED) else if (off) font.drawMenu(s, "-", px + 17, 10, MUTED);
     }
     const battery = state.host.rows[4];
-    ui.iconTint(s, if (battery.power == true and state.host.connection == .fresh) .menu_battery else .menu_battery_plain, x + 99, 3, 23, INK);
+    const known = state.host.connection == .fresh and battery.reading == .percent;
+    ui.battery(s, x + 99, 3, 24, if (known) battery.reading.percent else null, battery.power == true and state.host.connection == .fresh, INK);
     var buf: [12]u8 = undefined;
     const value = if (state.host.connection == .fresh and battery.reading == .percent)
         @import("std").fmt.bufPrint(&buf, "{d}%", .{battery.reading.percent}) catch "?"
