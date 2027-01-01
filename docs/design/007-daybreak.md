@@ -226,7 +226,7 @@ client input remain logical coordinates. Clients query the scale before
 allocating their shared buffers. Painting, surface copies, and glyph coverage
 operate in physical pixels; relative pointer travel is independent of backing scale.
 The buddy allocator supports 32 MiB blocks and the shared-memory cap is 32 MiB,
-enough for a whole 2940×1848 screen (21 MiB).
+enough for a whole 2940×1838 screen (21 MiB).
 
 ### Shared artwork, Files, and Trash
 

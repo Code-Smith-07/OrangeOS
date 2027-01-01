@@ -7,10 +7,10 @@ system. This is what was wrong, and the design that replaced it.
 ## Why it looked soft
 
 1. **The picture was stretched.** Full screen on the owner's MacBook Air is
-   1470 x 924 points, 2940 x 1848 pixels. Orange OS drew 2560 x 1600, so macOS
+   1470 x 919 points, 2940 x 1838 pixels. Orange OS drew 2560 x 1600, so macOS
    enlarged it by 15% and then reduced it to the panel: two filters over every
    letter. `scripts/run-arm.sh` now asks the Mac for its size and passes
-   `screen=2940x1848` to the kernel (`arch/aarch64/bootinfo.zig`), which makes
+   `screen=2940x1838` to the kernel (`arch/aarch64/bootinfo.zig`), which makes
    the picture exactly that large. Nothing is scaled inside or outside the
    guest. `ORANGE_SCREEN=WxH` overrides it; tests keep 2560 x 1600.
 2. **Letters sat on whole points.** Each advance was rounded, so words had

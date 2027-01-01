@@ -109,7 +109,7 @@ edits it while focused. Directory enumeration now continues beyond the former
 ASCII text previews read up to 64 KiB and support Page Up/Down or footer arrows,
 with a visible truncation notice. This is not recursive content search or editing.
 The desktop draws at **2x, at the exact size of the Mac's own screen** on Apple
-Silicon (2940×1848 on a 13-inch MacBook Air) and at 2560×1600 on the PC build,
+Silicon (2940×1838 on a 13-inch MacBook Air) and at 2560×1600 on the PC build,
 so nothing is stretched. The top-right corner shows the **real weekday, date,
 and live time** in the Mac's own time zone; without a Mac to ask it uses the
 zone it was built with (`-Dtimezone-minutes=330`, India, by default).

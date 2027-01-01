@@ -76,8 +76,9 @@ ARGUMENTS
 fi
 
 # The computer's time zone, and the picture size its screen shows pixel for
-# pixel in full screen (below the camera on a MacBook), so that nothing is
-# stretched: a stretched picture is a soft one.
+# pixel in full screen, so that nothing is stretched: a stretched picture is
+# a soft one. On a MacBook with a camera notch a full-screen window starts
+# below the menu bar (the space macOS reserves is a point more than the bar).
 BOOTARGS=""
 offset="$(date +%z)"
 minutes=$(( (1${offset#?} / 100 - 100) * 60 + (1${offset#?} % 100) ))
@@ -87,7 +88,7 @@ BOOTARGS="zone=$minutes,$zone"
 if [ -n "${ORANGE_SCREEN:-}" ]; then
     BOOTARGS="$BOOTARGS screen=$ORANGE_SCREEN"
 elif [ "$(uname -s)" = Darwin ] && [ "${DISPLAY_ARG#cocoa}" != "$DISPLAY_ARG" ]; then
-    size="$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var s = $.NSScreen.mainScreen, k = s.backingScaleFactor; (s.frame.size.width * k) + "x" + ((s.frame.size.height - s.safeAreaInsets.top) * k)' 2>/dev/null || true)"
+    size="$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var s = $.NSScreen.mainScreen, k = s.backingScaleFactor; var f = s.frame, v = s.visibleFrame, top = s.safeAreaInsets.top; if (top > 0) top = Math.max(top, f.origin.y + f.size.height - v.origin.y - v.size.height - 1); (f.size.width * k) + "x" + ((f.size.height - top) * k)' 2>/dev/null || true)"
     case "$size" in *[!0-9x]* | "") ;; *) BOOTARGS="$BOOTARGS screen=$size" ;; esac
 fi
 
