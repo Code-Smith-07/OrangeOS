@@ -207,20 +207,29 @@ def main():
         g.until(lambda: '"Welcome"' in g.log() and "squeeze: window" in g.log(), "boot to desktop", 90)
         g.scale = 2
         time.sleep(1)
-        g.click(*b.DOCK_BROWSER)
+        # Positions are for a 1280 x 800 desktop; a larger one (ORANGE_BOOTARGS
+        # "screen=2940x1848") has its dock lower and its windows centred.
+        width, height = (int(n) // 2 for n in re.search(r"peel: (\d+)x(\d+),", g.log()).groups())
+        right, down = (width - 1280) // 2, max(0, (height - 800) // 2 - 38)  # the browser opens below the menu bar
+        g.x, g.y = width // 2, height // 2  # where Peel puts the pointer
+
+        def click(x, y):
+            g.click(x + right, y + down)
+        g.click(b.DOCK_BROWSER[0] + right, b.DOCK_BROWSER[1] + height - 800)
         g.until(lambda: b.loads(g, "file:///share/browser/start.html") >= 1, "the browser starts", 120)
         if args.maximised:
-            g.click(600, 50)
+            click(600, 50)
             time.sleep(0.15)
-            g.click(600, 50)  # a double click on the empty part of the tab strip zooms
+            click(600, 50)  # a double click on the empty part of the tab strip zooms
             time.sleep(1.5)
-        g.click(*b.ADDRESS)
+            right = down = 0  # now at the top left
+        click(*b.ADDRESS)
         b.typed(g, "10.0.2.2:38459/video.html")
         g.key("ret")
         g.until(lambda: "PERF<ready>" in g.log() or "PERF<error" in g.log(), "the video is ready", 60)
         assert "PERF<error" not in g.log(), re.findall(r"PERF<error.*", g.log())
         time.sleep(1)
-        g.click(330, 300)
+        click(330, 300)
         g.until(lambda: "PERF<measuring>" in g.log(), "the video plays", 60)
         mark = len(g.log())
         profiler = Profiler(g, work)

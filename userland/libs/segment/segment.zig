@@ -138,7 +138,7 @@ pub const App = struct {
 
     fn paintWidget(self: *App, w: *const Widget) void {
         switch (w.kind) {
-            .panel => self.win.rounded(w.rect.x, w.rect.y, w.rect.w, w.rect.h, 12, w.color),
+            .panel => self.win.fill(w.rect.x, w.rect.y, w.rect.w, w.rect.h, w.color),
             .separator => self.win.fill(w.rect.x, w.rect.y, w.rect.w, 1, w.color),
             .label => self.drawText(w.text, w.rect.x, w.rect.y, w.scale, w.color),
             .button => {
@@ -149,7 +149,7 @@ pub const App = struct {
                 else
                     theme.surface;
 
-                self.win.rounded(w.rect.x, w.rect.y, w.rect.w, w.rect.h, 9, bg);
+                self.win.fill(w.rect.x, w.rect.y, w.rect.w, w.rect.h, bg);
 
                 const tw = textWidth(w.text, 1);
                 const tx = w.rect.x + @divTrunc(w.rect.w - tw, 2);

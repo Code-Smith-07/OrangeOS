@@ -18,10 +18,8 @@ pub const BUTTON_FRAME: i32 = 14;
 pub const BUTTON_PITCH: i32 = 20;
 pub const BUTTON_X_TITLE: i32 = 7;
 pub const BUTTON_X_TOOLBAR: i32 = 19;
-/// Corner radius: about 10 for title-bar windows; toolbar windows are
-/// rounder (13 here, which also matches the shadow's corner masks).
-pub const RADIUS_TITLE: i32 = 10;
-pub const RADIUS_TOOLBAR: i32 = 13;
+/// Every window has the same corners (curve.zig), so they belong together.
+pub const RADIUS: i32 = 14;
 /// How far outside and inside the frame an edge can be grabbed, and how long
 /// a corner grab is along each side.
 pub const GRAB_OUT: i32 = 5;
@@ -39,9 +37,6 @@ pub const Style = struct {
     full_size: bool = false,
     bar_h: i32 = TITLE_H,
 
-    pub fn radius(self: Style) i32 {
-        return if (self.full_size) RADIUS_TOOLBAR else RADIUS_TITLE;
-    }
     /// Where the client's pixels sit inside the frame.
     pub fn content(self: Style, f: Rect) Rect {
         const top = if (self.full_size) 0 else TITLE_H;

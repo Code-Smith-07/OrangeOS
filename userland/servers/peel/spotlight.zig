@@ -342,10 +342,11 @@ test "one letter matches name starts only, not keywords" {
 }
 
 test "open windows are found, after the app of the same name" {
-    const windows = [_]OpenWindow{.{ .id = 7, .title = "Squeeze - juice", .glyph = .terminal }};
-    const r = find("squ", &windows);
-    try std.testing.expectEqual(Target{ .window = 7 }, r[0].target);
-    try std.testing.expectEqual(Kind.window, r[0].kind);
+    const windows = [_]OpenWindow{.{ .id = 7, .title = "Terminal", .glyph = .terminal }};
+    const r = find("term", &windows);
+    try std.testing.expectEqual(Kind.app, r[0].kind);
+    try std.testing.expectEqual(Target{ .window = 7 }, r[1].target);
+    try std.testing.expectEqual(Kind.window, r[1].kind);
     const t = find("files", &[_]OpenWindow{.{ .id = 3, .title = "Files", .glyph = .files }});
     try std.testing.expectEqual(Kind.app, t[0].kind);
     try std.testing.expectEqual(Target{ .window = 3 }, t[1].target);

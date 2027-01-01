@@ -95,9 +95,10 @@ corresponding Coastal, Citrus, and Aurora choices, with native guest captures:
 [Citrus](../screenshots/theme-citrus.png), and
 [Aurora](../screenshots/theme-aurora.png). These are newly generated clean
 wallpaper assets inspired by the approved concepts plus native compositor
-materials. The source PNGs are in `assets/wallpapers/`, the 24-bit guest BMPs
-in `userland/servers/peel/assets/`, and the compositor caches all three
-backgrounds at boot; pointer movement never decodes or scales them.
+materials. The source PNGs are in `assets/wallpapers/`, and
+the guest decodes those same PNGs (any size): the chosen theme's at start, the
+others once the desktop is idle. Each is kept at the screen's own resolution;
+pointer movement never decodes or scales them.
 
 The [Files grid capture](../screenshots/theme-files-grid.png) shows actual
 CitrusFS entries; it does not invent Desktop, Documents, Music or item counts
@@ -213,9 +214,9 @@ a fabricated date. The UI refreshes once per second.
 The RTC is assumed UTC. `scripts/run-desktop.sh` explicitly starts QEMU with
 `-rtc base=utc,clock=host`, as described in the
 [QEMU invocation reference](https://www.qemu.org/docs/master/system/invocation.html).
-The preview defaults to India time (UTC+05:30); build with
-`zig build -Dtimezone-minutes=0` for UTC or another fixed offset in minutes.
-There is no NTP synchronization, automatic DST, or timezone settings UI yet.
+On a Mac the time zone is the Mac's own, kept current by the companion (doc
+017). Without one it is fixed at build time: India (UTC+05:30) by default,
+`zig build -Dtimezone-minutes=0` for UTC. There is no NTP synchronization yet.
 
 ### Backing scale
 
@@ -224,8 +225,8 @@ supports it; smaller modes retain 1x drawing. Layout, damage rectangles, and
 client input remain logical coordinates. Clients query the scale before
 allocating their shared buffers. Painting, surface copies, and glyph coverage
 operate in physical pixels; relative pointer travel is independent of backing scale.
-The buddy allocator now supports 16 MiB blocks and the shared-memory cap is
-16 MiB, sufficient for each 2560×1600 32-bit compositor surface.
+The buddy allocator supports 32 MiB blocks and the shared-memory cap is 32 MiB,
+enough for a whole 2940×1848 screen (21 MiB).
 
 ### Shared artwork, Files, and Trash
 

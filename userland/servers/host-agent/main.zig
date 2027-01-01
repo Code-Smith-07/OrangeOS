@@ -109,6 +109,41 @@ fn clipToSend() bool {
     return sending_len > 0;
 }
 
+/// The zone from a host snapshot: "timezone":"Europe\/Berlin" (the Mac
+/// writes the slash escaped) and "utc_offset_seconds":3600.
+fn takeZone(json: []const u8) void {
+    const offset_key = "\"utc_offset_seconds\":";
+    const at = (std.mem.indexOf(u8, json, offset_key) orelse return) + offset_key.len;
+    var end = at;
+    while (end < json.len and (json[end] == '-' or std.ascii.isDigit(json[end]))) end += 1;
+    const seconds = std.fmt.parseInt(i32, json[at..end], 10) catch return;
+    var name: [48]u8 = undefined;
+    var len: usize = 0;
+    const name_key = "\"timezone\":\"";
+    if (std.mem.indexOf(u8, json, name_key)) |found| {
+        for (json[found + name_key.len ..]) |c| {
+            if (c == '"') break;
+            if (c == '\\') continue;
+            if (len == name.len) {
+                len = 0;
+                break;
+            }
+            name[len] = c;
+            len += 1;
+        }
+    }
+    const minutes = @divFloor(seconds, 60);
+    if (minutes == zone_minutes and std.mem.eql(u8, name[0..len], zone_name[0..zone_name_len])) return;
+    if (!pulp.timezoneSet(minutes, name[0..len])) return;
+    zone_minutes = minutes;
+    zone_name = name;
+    zone_name_len = len;
+    pulp.print("host-agent: time zone {s}, {d} minutes from UTC\n", .{ name[0..len], minutes });
+}
+var zone_minutes: ?i32 = null;
+var zone_name: [48]u8 = undefined;
+var zone_name_len: usize = 0;
+
 export fn _start() callconv(.c) noreturn {
     var empty: [0]u8 = .{};
     if (io(2, &empty) < 0) {
@@ -132,6 +167,10 @@ export fn _start() callconv(.c) noreturn {
     var deadline: u64 = 0;
     var next_send: u64 = 0;
     var snapshot_checked = false;
+    // The Mac's time zone is asked for again once a minute: it travels, and
+    // summer time begins and ends.
+    var zone_next: u64 = 0;
+    var zone_printed = false;
     var input: [512]u8 = undefined;
     var command: extern struct { id: u32, percent: u32, device: u32, kind: u32 } = undefined;
     var command_id: u32 = 0;
@@ -238,7 +277,12 @@ export fn _start() callconv(.c) noreturn {
                         }
                     }
                     if (method == 1) pulp.puts("host-agent: authenticated\n");
-                    if (method == 2 or method == 3 or method == 5) {
+                    if (method == 3) {
+                        zone_next = now + 60_000;
+                        takeZone(payload);
+                    }
+                    if (method == 2 or method == 5 or (method == 3 and !zone_printed)) {
+                        if (method == 3) zone_printed = true;
                         pulp.puts(if (method == 2) "host-agent: capabilities " else if (method == 5) "host-agent: hardware " else "host-agent: snapshot ");
                         pulp.puts(payload);
                         pulp.puts("\n");
@@ -254,8 +298,8 @@ export fn _start() callconv(.c) noreturn {
                         1, 2 => answered + 1,
                         3, 4, 6, 7, 8, 9 => 5,
                         5 => if (now >= clip_retry) 10 else 4,
-                        10 => if (now >= clip_retry and clipToSend()) 11 else 4,
-                        else => 4,
+                        10 => if (now >= clip_retry and clipToSend()) 11 else if (now >= zone_next) 3 else 4,
+                        else => if (now >= zone_next) 3 else 4,
                     };
                     next_send = now + @as(u64, if (more) 45 else if (answered < 3) 0 else 330);
                 }

@@ -65,9 +65,9 @@ def main():
         if g.screenshot("browser-check").read_bytes()[3:7] == b"2560":
             g.scale = 2
         g.screenshot("11-browser-start")
-        header = average(g, 60, 148, 300, 40)
+        header = average(g, 500, 130, 200, 20)
         card = average(g, 80, 298, 300, 30)
-        assert header[0] > 220 and 100 < header[1] < 200 and header[2] < 90, f"orange header, got {header}"
+        assert all(232 <= c <= 250 for c in header), f"the page's pale background, got {header}"
         assert min(card) > 215, f"light card (white with link text), got {card}"
         print(f"PASS start page pixels: header {header}, card {card}", flush=True)
 

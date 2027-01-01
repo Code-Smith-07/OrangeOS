@@ -5,17 +5,15 @@ const Rect = gfx.Rect;
 
 /// Borderless panel over a compositor-frosted backdrop. Native-size client
 /// pixels retain their antialiasing; the subtle material opacity is uniform.
-pub fn paintPanel(s: *const gfx.Surface, frame: Rect, src: [*]const u32) void {
+pub fn paintPanel(s: *const gfx.Surface, frame: Rect, src: [*]const u32, corner: i32) void {
     const area = Rect.intersect(Rect.intersect(frame, s.clip), .{ .x = 0, .y = 0, .w = s.width, .h = s.height });
     const sc = s.scale;
-    const radius = @min(13, @divTrunc(@min(frame.w, frame.h), 2)) * sc;
+    const shape = s.shapeOf(frame, corner);
     var y = area.y * sc;
     while (y < area.bottom() * sc) : (y += 1) {
         var x = area.x * sc;
         while (x < area.right() * sc) : (x += 1) {
-            const mirrored_y = if (y < (frame.y + @divTrunc(frame.h, 2)) * sc) (frame.y + frame.bottom()) * sc - 1 - y else y;
-            const coverage = bottomCoverage(frame, sc, radius, x, mirrored_y);
-            const alpha: u8 = @intCast(@as(u32, coverage) * 238 / 255);
+            const alpha: u8 = @intCast(@as(u32, shape.coverage(x, y)) * 238 / 255);
             if (alpha == 0) continue;
             const from: usize = @intCast((y - frame.y * sc) * frame.w * sc + x - frame.x * sc);
             const to: usize = @intCast(y * s.stride + x);
@@ -32,7 +30,7 @@ test "panel has four symmetric transparent corners and respects damage" {
         @memset(&pixels, 0xCC8855);
         var s = gfx.Surface{ .pixels = &pixels, .width = 60, .height = 60, .stride = 60 * sc, .scale = sc };
         const r = Rect{ .x = 10, .y = 10, .w = 40, .h = 40 };
-        paintPanel(&s, r, &source);
+        paintPanel(&s, r, &source, 13);
         try std.testing.expectEqual(@as(u32, 0xCC8855), s.getPhysical(10 * sc, 10 * sc));
         try std.testing.expectEqual(gfx.lerp(0xCC8855, 0x283044, 238), s.getPhysical(30 * sc, 30 * sc));
         for (0..@intCast(60 * sc)) |y| for (0..@intCast(60 * sc)) |x| {
@@ -41,7 +39,7 @@ test "panel has four symmetric transparent corners and respects damage" {
         const full = pixels;
         @memset(&pixels, 0xCC8855);
         s.setClip(.{ .x = 13, .y = 14, .w = 12, .h = 17 });
-        paintPanel(&s, r, &source);
+        paintPanel(&s, r, &source, 13);
         for (0..@intCast(60 * sc)) |y| for (0..@intCast(60 * sc)) |x| {
             const inside = x >= 13 * sc and x < 25 * sc and y >= 14 * sc and y < 31 * sc;
             const i = y * @as(usize, @intCast(60 * sc)) + x;
@@ -64,16 +62,15 @@ fn paintImpl(s: *const gfx.Surface, frame: Rect, content: Rect, src: [*]const u3
     if (area.isEmpty()) return;
     const sc = s.scale;
     const stride = if (stride_in > 0) stride_in else source_w * sc;
-    const radius = @min(corner, @divTrunc(@min(frame.w, frame.h), 2)) * sc;
+    const shape = s.shapeOf(frame, corner);
+    const reach = shape.e;
     var y = area.y * sc;
     while (y < area.bottom() * sc) : (y += 1) {
         const sy = @max(0, @min(source_h * sc - 1, @divTrunc((y - content.y * sc) * source_h, content.h)));
-        const top_corner = round_top and y < frame.y * sc + radius;
-        // Top corners are the bottom ones mirrored.
-        const cy = if (top_corner) (frame.y + frame.bottom()) * sc - 1 - y else y;
-        const bottom_corner = cy >= frame.bottom() * sc - radius;
-        const copy_left = @max(content.x * sc, if (bottom_corner) frame.x * sc + radius else content.x * sc);
-        const copy_right = @min(content.right() * sc, if (bottom_corner) frame.right() * sc - radius else content.right() * sc);
+        // Under a title bar only the bottom corners are round.
+        const rounded = y >= frame.bottom() * sc - reach or (round_top and y < frame.y * sc + reach);
+        const copy_left = @max(content.x * sc, if (rounded) frame.x * sc + reach else content.x * sc);
+        const copy_right = @min(content.right() * sc, if (rounded) frame.right() * sc - reach else content.right() * sc);
         // Preserve the bulk-copy interior. Only edges and corner pixels need
         // per-pixel mapping/masking, including when a client is zoomed. Bottom
         // rows still have a wide rectangular interior: do not remap thousands
@@ -89,7 +86,7 @@ fn paintImpl(s: *const gfx.Surface, frame: Rect, content: Rect, src: [*]const u3
                 x = end;
                 continue;
             }
-            const alpha = bottomCoverage(frame, sc, radius, x, cy);
+            const alpha: u8 = if (rounded) shape.coverage(x, y) else 255;
             if (alpha != 0) {
                 const sx = @max(0, @min(source_w * sc - 1, @divTrunc((x - content.x * sc) * source_w, content.w)));
                 const pixel = src[@intCast(sy * stride + sx)];
@@ -121,23 +118,6 @@ test "bottom interior copies match scalar body mapping on changing patterned cli
         paint(&s, frame, content, &source, source_w, source_h, 0, 13, false);
         try std.testing.expectEqualSlices(u32, &expected, &pixels);
     };
-}
-
-fn bottomCoverage(r: Rect, sc: i32, radius: i32, x: i32, y: i32) u8 {
-    const cy = r.bottom() * sc - radius;
-    if (radius == 0 or y < cy) return 255;
-    const left = r.x * sc + radius;
-    const right = r.right() * sc - radius;
-    if (x >= left and x < right) return 255;
-    const cx = if (x < left) left else right;
-    // 4x4 subpixel coverage, confined to the two small corner squares.
-    var inside: u32 = 0;
-    for ([_]i32{ 1, 3, 5, 7 }) |oy| for ([_]i32{ 1, 3, 5, 7 }) |ox| {
-        const dx = (x - cx) * 8 + ox;
-        const dy = (y - cy) * 8 + oy;
-        if (dx * dx + dy * dy <= radius * radius * 64) inside += 1;
-    };
-    return @intCast((inside * 255 + 8) / 16);
 }
 
 test "body corners blend only app and backdrop, symmetric at 1x and 2x" {

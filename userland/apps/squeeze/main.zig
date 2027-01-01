@@ -34,8 +34,8 @@ fn windowFor(cols: i32, rows: i32) [2]i32 {
     return .{ cols * CELL_W + PAD * 2, rows * CELL_H + PAD * 2 };
 }
 
-const BG: u32 = 0x182332;
-const FG: u32 = 0xE3EBF5;
+const BG: u32 = 0x17181B;
+const FG: u32 = 0xE9EAED;
 const ACCENT: u32 = 0xFF8C1A;
 const CURSOR: u32 = 0xFF8C1A;
 
@@ -59,7 +59,7 @@ var ctrl_down: bool = false;
 // the Edit menu and on Ctrl+Shift+C and Ctrl+Shift+V (Ctrl alone belongs to
 // the shell). The selection goes when the text under it moves.
 
-const SELECTED: u32 = 0x2F5D8C;
+const SELECTED: u32 = 0x5A3520;
 /// Cells numbered along the rows; the end is not included.
 var select_from: i32 = 0;
 var select_to: i32 = 0;
@@ -374,12 +374,12 @@ export fn _start() callconv(.c) noreturn {
     const start = windowFor(START_COLS, START_ROWS);
     const smallest = windowFor(MIN_COLS, MIN_ROWS);
     win = libpeel.open(.{
-        .title = "Squeeze - juice",
+        .title = "Terminal",
         .width = start[0],
         .height = start[1],
         .x = 70,
         .y = 112,
-        .flags = proto.WindowFlags.closable | proto.WindowFlags.resizable,
+        .flags = proto.WindowFlags.closable | proto.WindowFlags.resizable | proto.WindowFlags.dark,
         .min_w = smallest[0],
         .min_h = smallest[1],
     }) catch {

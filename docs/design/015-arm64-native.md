@@ -194,7 +194,8 @@ No line of Peel or the apps had to change for Arm, apart from two labels
 that now say "Arm 64-bit". What was needed:
 
 - The screen: `arch/aarch64/display.zig` makes a 2560x1600 picture in
-  ordinary memory (the PC desktop's size), shows it through virtio-gpu, and
+  ordinary memory (the PC desktop's size, or the one in the boot argument
+  `screen=`, doc 017), shows it through virtio-gpu, and
   hands it to Peel through the same fb_acquire/fb_map calls as a PC
   framebuffer.
 - A virtual GPU only shows what it is told changed, so there is one new

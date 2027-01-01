@@ -17,10 +17,10 @@ const KEY_H: i32 = 44;
 const GAP: i32 = 8;
 const KEYS_Y: i32 = 94;
 
-const BODY: u32 = 0x25282E;
-const DIGIT: u32 = 0x4B4F58;
-const FUNCTION: u32 = 0x6C717B;
-const OPERATOR: u32 = 0xF28A1E;
+const BODY: u32 = 0x1C1D20;
+const DIGIT: u32 = 0x3A3C43;
+const FUNCTION: u32 = 0x5B5E67;
+const OPERATOR: u32 = 0xD9580F;
 
 const Key = struct { key: u8, label: []const u8, color: u32, col: i32, row: i32, span: i32 = 1 };
 const KEYS = [_]Key{
@@ -64,21 +64,26 @@ fn paintKey(s: *ui.Surface, index: usize) void {
     const down = (app.pointer.pressed == index + 1 and app.pointer.hover == index + 1) or flash == index;
     // The pending operator stays lit, as on a real calculator.
     const lit = k.color == OPERATOR and k.key != '=' and state.pendingSymbol() == k.key and !state.typing;
-    s.fill(.{ .x = r.x - 1, .y = r.y - 1, .w = r.w + 2, .h = r.h + 5 }, BODY);
-    if (!down) s.rounded(.{ .x = r.x, .y = r.y + 3, .w = r.w, .h = r.h }, 11, 0x000000, 90);
-    if (down) r.y += 2;
-    var color = if (lit) ui.gfx.lerp(k.color, 0xFFFFFF, 190) else k.color;
-    if (down) color = ui.gfx.lerp(color, 0x000000, 46);
-    s.rounded(r, 11, color, 255);
-    // Light on a glossy cap: a reflection over the top half and a bright
-    // upper edge; the lower edge falls into shade.
-    if (!down) {
-        s.rounded(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = @divTrunc(r.h, 2) }, 10, 0xFFFFFF, 22);
-        s.rounded(.{ .x = r.x + 6, .y = r.y + 1, .w = r.w - 12, .h = 1 }, 0, 0xFFFFFF, 70);
-    }
-    s.rounded(.{ .x = r.x + 6, .y = r.bottom() - 2, .w = r.w - 12, .h = 1 }, 0, 0x000000, 46);
+    s.fill(.{ .x = r.x - 4, .y = r.y - 4, .w = r.w + 8, .h = r.h + 8 }, BODY);
+    const radius = @divTrunc(@min(r.w, r.h) * 30, 100);
+    var color = if (lit) ui.gfx.lerp(k.color, 0xFFFFFF, 205) else k.color;
+    if (down) color = ui.gfx.lerp(color, 0x000000, 56);
+    // A solid cap that stands out of the body, lit along its upper edge; a
+    // held one sinks: no shadow, and shade under its lip.
+    if (!down) ui.gfx.paintShadow(s, r, .{ .wide = .{ .blur = 4, .dy = 2, .strength = 130 }, .tight = .{ .blur = 1, .dy = 1, .strength = 90 } }, radius) else r.y += 1;
+    s.rounded(r, radius, color, 255);
+    s.edge(r, radius, 0, 1, 0x000000, if (down) 120 else 60, 90);
+    if (!down) s.edge(r, radius, 1, 1, 0xFFFFFF, 96, 6);
     const scale: i32 = if (k.label.len > 1) 1 else 2;
-    const ink: u32 = if (lit) OPERATOR else 0xFFFFFF;
+    const ink: u32 = if (lit) 0xB5450A else 0xFFFFFF;
+    // The operators are drawn symbols: a letter x is not a times sign.
+    const symbol: ?ui.Icon = switch (k.key) {
+        '+' => .sym_plus,
+        '-' => .sym_minus,
+        '*' => .close,
+        else => null,
+    };
+    if (symbol) |sign| return ui.iconTint(s, sign, r.x + @divTrunc(r.w - 18, 2), r.y + @divTrunc(r.h - 18, 2), 18, ink);
     const tw = ui.textWidth(k.label, scale);
     ui.label(s, k.label, r.x + @divTrunc(r.w - tw, 2), r.y + @divTrunc(r.h, 2) - (if (scale == 2) @as(i32, 8) else 4), scale, ink);
 }
@@ -86,9 +91,9 @@ fn paintKey(s: *ui.Surface, index: usize) void {
 fn paintDisplay(s: *ui.Surface) void {
     const d = displayRect();
     // An inset glass window: dark, with a shaded top lip and a lit lower rim.
-    s.rounded(.{ .x = d.x - 1, .y = d.y - 1, .w = d.w + 2, .h = d.h + 2 }, 11, 0x000000, 120);
-    s.rounded(d, 10, 0x14171B, 255);
-    s.rounded(.{ .x = d.x + 8, .y = d.bottom(), .w = d.w - 16, .h = 1 }, 0, 0xFFFFFF, 26);
+    s.rounded(d, 12, 0x0F1012, 255);
+    s.edge(d, 12, 0, 1, 0x000000, 255, 60);
+    s.edge(.{ .x = d.x - 1, .y = d.y - 1, .w = d.w + 2, .h = d.h + 2 }, 13, 0, 1, 0xFFFFFF, 0, 50);
     var buf: [32]u8 = undefined;
     const text = state.display(&buf);
     // The largest size at which the whole number fits: never cut a digit.
@@ -110,7 +115,6 @@ fn paintDisplay(s: *ui.Surface) void {
 fn paintAll() void {
     var s = app.surface();
     s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, BODY);
-    s.rounded(.{ .x = 0, .y = 0, .w = W, .h = 1 }, 0, 0xFFFFFF, 26);
     paintDisplay(&s);
     for (0..KEYS.len) |i| paintKey(&s, i);
     app.presentAll();
@@ -144,6 +148,7 @@ export fn _start() callconv(.c) noreturn {
         .x = 900,
         .y = 250,
         .resizable = false,
+        .dark = true,
         .menu = "MEdit\nI1 Clear\tEsc\n",
     });
     var targets: [KEYS.len]ui.Button = undefined;

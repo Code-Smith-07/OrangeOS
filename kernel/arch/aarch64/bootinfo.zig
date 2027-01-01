@@ -51,6 +51,9 @@ pub var psci_uses_smc = false;
 /// A disk image the virtual machine put in memory (bootargs
 /// "ramdisk=ADDRESS,SIZE"), if any.
 pub var ramdisk: Region = .{};
+/// The picture size the launcher asked for ("screen=2940x1848"): what the
+/// computer's screen shows pixel for pixel, so nothing is stretched.
+pub var screen: ?[2]u32 = null;
 /// Hardware numbers of the processors, in device tree order.
 pub var cpu_ids: [cpu.MAX_CPUS]u64 = [_]u64{0} ** cpu.MAX_CPUS;
 pub var cpu_count: usize = 0;
@@ -93,6 +96,19 @@ fn parseNumber(text: []const u8) ?u64 {
 fn parseBootArgs(args: []const u8) void {
     var words = std.mem.tokenizeScalar(u8, args, ' ');
     while (words.next()) |word| {
+        if (std.mem.startsWith(u8, word, "zone=")) {
+            var parts = std.mem.splitScalar(u8, word["zone=".len..], ',');
+            const offset = std.fmt.parseInt(i32, parts.next() orelse "", 10) catch continue;
+            _ = @import("../../time/zone.zig").set(offset, parts.next() orelse "");
+            continue;
+        }
+        if (std.mem.startsWith(u8, word, "screen=")) {
+            var parts = std.mem.splitScalar(u8, word["screen=".len..], 'x');
+            const w = std.fmt.parseInt(u32, parts.next() orelse "", 10) catch continue;
+            const h = std.fmt.parseInt(u32, parts.next() orelse "", 10) catch continue;
+            if (w >= 2560 and w <= 3840 and h >= 1600 and h <= 2400 and w % 4 == 0 and h % 2 == 0) screen = .{ w, h };
+            continue;
+        }
         if (!std.mem.startsWith(u8, word, "ramdisk=")) continue;
         var parts = std.mem.splitScalar(u8, word["ramdisk=".len..], ',');
         const base = parseNumber(parts.next() orelse continue) orelse continue;

@@ -27,7 +27,8 @@ cp -R userland/share/wpe-tests/media "$ROOTFS/share/wpe-tests/"
 cp userland/bin/wpe-render/hello.html "$ROOTFS/share/wpe-tests/hello.html"
 # Orange Browser's own pages.
 mkdir -p "$ROOTFS/share/browser"
-cp userland/share/browser/*.html "$ROOTFS/share/browser/"
+cp userland/share/browser/*.html userland/share/browser/*.css "$ROOTFS/share/browser/"
+cp userland/share/browser/browser.png "$ROOTFS/share/browser/"
 if [ "${ORANGE_BROWSER_AUTOSTART:-0}" = 1 ]; then
     printf 'browser /bin/orange-browser once\n' >> "$ROOTFS/etc/seed.conf"
 fi

@@ -1,6 +1,7 @@
-//! The screen on Arm machines: a 2560x1600 picture in ordinary memory,
-//! shown by the virtual GPU (virtio_gpu.zig). The same size as the PC
-//! desktop's (boot/limine.conf), so Peel draws at 2x on both.
+//! The screen on Arm machines: a picture in ordinary memory, shown by the
+//! virtual GPU (virtio_gpu.zig). 2560x1600 as the PC desktop's
+//! (boot/limine.conf), or the size the launcher says the computer's own
+//! screen shows pixel for pixel (bootinfo.screen). Peel draws at 2x on all.
 //!
 //! The kernel draws the boot picture here; then Peel takes the memory over
 //! (fb_acquire, fb_map) exactly as it takes over the PC's framebuffer. One
@@ -12,10 +13,12 @@ const framebuffer = @import("../../drivers/video/framebuffer.zig");
 const pmm = @import("../../mm/pmm.zig");
 const gpu = @import("virtio_gpu.zig");
 
-pub const WIDTH = 2560;
-pub const HEIGHT = 1600;
-/// The boot picture is laid out for 1280x800 and drawn at this scale.
-const S = WIDTH / 1280;
+const bootinfo = @import("bootinfo.zig");
+
+pub var WIDTH: u32 = 2560;
+pub var HEIGHT: u32 = 1600;
+/// The boot picture is laid out in 2x2-pixel points, centred.
+const S = 2;
 const CANVAS: u32 = 0x14161C;
 
 /// One pixel is 0x00RRGGBB.
@@ -24,7 +27,11 @@ var ready = false;
 
 /// True when a virtual GPU was found and now shows the picture.
 pub fn init(transport_physical: u64) bool {
-    const bytes = WIDTH * HEIGHT * 4;
+    if (bootinfo.screen) |size| {
+        WIDTH = size[0];
+        HEIGHT = size[1];
+    }
+    const bytes: usize = @as(usize, WIDTH) * HEIGHT * 4;
     const order = pmm.orderFor((bytes + 4095) / 4096);
     const phys = pmm.allocOrderZeroed(order) catch return false;
     pixels = @ptrFromInt(pmm.physToVirt(phys));
@@ -58,7 +65,7 @@ pub fn flushRect(x: u32, y: u32, w: u32, h: u32) bool {
     return gpu.flush(x, y, @min(w, WIDTH - x), @min(h, HEIGHT - y));
 }
 
-/// Fill a rectangle given in 1280x800 boot-picture units.
+/// Fill a rectangle given in points (two pixels each).
 fn fill(x: usize, y: usize, w: usize, h: usize, color: u32) void {
     var yy = y * S;
     while (yy < @min((y + h) * S, HEIGHT)) : (yy += 1) {
@@ -77,7 +84,7 @@ fn text(str: []const u8, x: usize, y: usize, scale: usize, color: u32) void {
 }
 
 fn centred(str: []const u8, y: usize, scale: usize, color: u32) void {
-    text(str, (1280 - str.len * 8 * scale) / 2, y, scale, color);
+    text(str, (WIDTH / S - str.len * 8 * scale) / 2, y, scale, color);
 }
 
 /// The boot picture: a solid dark canvas, one orange with a highlight where
@@ -87,11 +94,11 @@ pub fn splash(status: []const u8) void {
     const shade: u32 = 0xE06A00;
     const shine: u32 = 0xFFC078;
     const leaf: u32 = 0x3DA55C;
-    fill(0, 0, 1280, 800, CANVAS);
+    fill(0, 0, WIDTH / S, HEIGHT / S, CANVAS);
 
     // Drawn at full resolution, so the edge is smooth at 2x.
-    const cx: i32 = WIDTH / 2;
-    const cy: i32 = (800 / 2 - 70) * S;
+    const cx: i32 = @intCast(WIDTH / 2);
+    const cy: i32 = @intCast((HEIGHT / S / 2 - 70) * S);
     const r: i32 = 80 * S;
     var y: i32 = -r - 10 * S;
     while (y <= r) : (y += 1) {
@@ -114,7 +121,7 @@ pub fn splash(status: []const u8) void {
             if (leaf_x * leaf_x + leaf_y * leaf_y * 4 < 24 * 24 * S * S) pixels[py * WIDTH + px] = leaf;
         }
     }
-    centred("Orange OS", 800 / 2 + 50, 4, 0xF4F4F6);
-    centred("Arm64 native", 800 / 2 + 100, 2, orange);
-    centred(status, 800 / 2 + 140, 1, 0x9A9CA6);
+    centred("Orange OS", HEIGHT / S / 2 + 50, 4, 0xF4F4F6);
+    centred("Arm64 native", HEIGHT / S / 2 + 100, 2, orange);
+    centred(status, HEIGHT / S / 2 + 140, 1, 0x9A9CA6);
 }

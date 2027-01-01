@@ -45,7 +45,7 @@ try:
     assert g.region(904, 168, 360, 305) == baseline, 'blank click dismissed or changed calendar'
     print('PASS calendar hover and blank-click pixel stability', flush=True)
     g.click(1070, 448)
-    g.until(lambda: '"clock"' in g.log(), 'Calendar opens real Clock')
+    g.until(lambda: '"Clock"' in g.log(), 'Calendar opens real Clock')
     g.click(1180, 18)
     g.click(1180, 18)
     g.move(700, 80)

@@ -23,6 +23,7 @@
  */
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -69,6 +70,19 @@ void orange_peel_move_request(void);
 void orange_peel_commit(int x, int y, int width, int height);
 int orange_peel_next_event(PeelEvent *event, int blocking);
 void orange_peel_close(void);
+/* The computer's time zone by name, into 49 bytes. */
+_Bool orange_timezone_name(char *out);
+/* The desktop's look, shared with every other app. */
+typedef struct {
+	_Bool dark;
+	uint32_t canvas, toolbar, sidebar, hairline, hover, text, secondary, placeholder, symbol, disabled, accent, accent_fill;
+} OrangeColors;
+void orange_ui_colors(OrangeColors *out);
+void orange_ui_tab(int window_width, int window_height, int x, int y, int w, int h);
+void orange_ui_rounded(int window_width, int window_height, int x, int y, int w, int h, int radius, uint32_t color);
+void orange_ui_field(int window_width, int window_height, int x, int y, int w, int h, _Bool focused);
+enum { SYMBOL_BACK, SYMBOL_FORWARD, SYMBOL_RELOAD, SYMBOL_CLOSE, SYMBOL_PLUS, SYMBOL_LOCK };
+void orange_ui_symbol(int window_width, int window_height, unsigned which, int x, int y, int size, uint32_t color);
 
 enum { BUTTON_BACK, BUTTON_FORWARD, BUTTON_RELOAD, BUTTON_COUNT };
 
@@ -102,13 +116,9 @@ static struct {
 
 /* ── Drawing (window buffer pixels, logical coordinates) ─────────────────── */
 
-#define INK 0x26313E
-#define MUTED 0x8A93A0
-#define BAR 0xF2F4F7
-#define STRIP 0xDFE4EA
-#define FIELD 0xFFFFFF
-#define ACCENT 0x1689DB
-#define LINE 0xD8DCE2
+/* The palette in use, read again when the theme changes. */
+static OrangeColors color;
+#define WINDOW browser.window.width, browser.window.height
 
 static void fill(int x, int y, int w, int h, uint32_t color)
 {
@@ -128,76 +138,37 @@ static uint32_t blend(uint32_t under, uint32_t over, unsigned alpha)
 	return out;
 }
 
-static void rounded(int x, int y, int w, int h, int radius, uint32_t color)
-{
-	const int s = browser.window.scale, r = radius * s;
-	for (int yy = y * s; yy < (y + h) * s; yy++)
-		for (int xx = x * s; xx < (x + w) * s; xx++) {
-			int dx = MAX(MAX(x * s + r - xx - 1, xx - ((x + w) * s - r)), 0);
-			int dy = MAX(MAX(y * s + r - yy - 1, yy - ((y + h) * s - r)), 0);
-			if (dx * dx + dy * dy > r * r)
-				continue;
-			browser.window.pixels[yy * browser.window.stride + xx] = color;
-		}
-}
-
 /* UTF-8 text with FreeType; returns the advance in logical pixels. Draws
  * nothing when `draw` is false (measuring). Stops at `max_width`. */
-static int text(const char *string, int x, int baseline, uint32_t color, int size, gboolean draw, int max_width)
+static int text(const char *string, int x, int baseline, uint32_t ink, int size, gboolean draw, int max_width)
 {
 	const int s = browser.window.scale;
 	FT_Set_Pixel_Sizes(browser.face, 0, size * s);
-	int pen = x * s, limit = (x + max_width) * s;
+	/* The pen keeps 1/64 of a pixel, so letters are evenly spaced. */
+	int pen = x * s * 64, limit = (x + max_width) * s;
 	if (!g_utf8_validate(string, -1, NULL))
 		return 0;
 	for (const char *c = string; *c; c = g_utf8_next_char(c)) {
-		if (FT_Load_Char(browser.face, g_utf8_get_char(c), FT_LOAD_RENDER))
+		if (FT_Load_Char(browser.face, g_utf8_get_char(c), FT_LOAD_RENDER | FT_LOAD_NO_HINTING))
 			continue;
 		FT_GlyphSlot g = browser.face->glyph;
-		if (pen + (int)(g->advance.x >> 6) > limit)
+		const int advance = (int)(g->linearHoriAdvance >> 10);
+		if ((pen + advance + 32) >> 6 > limit)
 			break;
 		if (draw) {
 			for (unsigned row = 0; row < g->bitmap.rows; row++)
 				for (unsigned column = 0; column < g->bitmap.width; column++) {
-					int px = pen + g->bitmap_left + (int)column, py = baseline * s - g->bitmap_top + (int)row;
+					int px = ((pen + 32) >> 6) + g->bitmap_left + (int)column, py = baseline * s - g->bitmap_top + (int)row;
 					unsigned alpha = g->bitmap.buffer[row * (unsigned)g->bitmap.pitch + column];
 					if (!alpha || px < 0 || py < 0 || px >= limit || px >= browser.window.width * s || py >= browser.window.height * s)
 						continue;
 					uint32_t *p = &browser.window.pixels[py * browser.window.stride + px];
-					*p = blend(*p, color, alpha);
+					*p = blend(*p, ink, alpha);
 				}
 		}
-		pen += (int)(g->advance.x >> 6);
+		pen += advance;
 	}
-	return (pen - x * s) / s;
-}
-
-/* A left or right chevron, or a circular arrow for reload. */
-static void icon(int button, int cx, int cy, uint32_t color)
-{
-	if (button == BUTTON_RELOAD) {
-		for (int angle = 40; angle < 330; angle += 4) {
-			double a = angle * G_PI / 180;
-			fill(cx + (int)(7 * cos(a)), cy - (int)(7 * sin(a)), 2, 2, color);
-		}
-		fill(cx + 5, cy - 9, 5, 2, color);
-		fill(cx + 8, cy - 9, 2, 5, color);
-		return;
-	}
-	int direction = button == BUTTON_BACK ? -1 : 1;
-	for (int i = 0; i < 7; i++) {
-		fill(cx - direction * 3 + direction * i, cy - 7 + i, 2, 2, color);
-		fill(cx - direction * 3 + direction * i, cy + 7 - i, 2, 2, color);
-	}
-}
-
-/* An x of two diagonal strokes. */
-static void cross(int cx, int cy, int half, uint32_t color)
-{
-	for (int i = -half; i <= half; i++) {
-		fill(cx + i, cy + i, 2, 2, color);
-		fill(cx + i, cy - i, 2, 2, color);
-	}
+	return (pen / 64 - x * s) / s;
 }
 
 static int button_x(int button)
@@ -237,49 +208,52 @@ static const char *tab_title(const Tab *tab)
 
 static void draw_tabs(void)
 {
-	fill(0, 0, browser.window.width, TABBAR, STRIP);
+	orange_ui_colors(&color);
+	fill(0, 0, browser.window.width, TABBAR, color.sidebar);
 	const int w = tab_width();
 	for (int i = 0; i < browser.count; i++) {
 		const int x = tab_x(i);
 		const gboolean active = i == browser.active;
-		if (active) {
-			rounded(x, 6, w - 4, TABBAR, 8, BAR);
-		} else if (i + 1 != browser.active) {
-			fill(x + w - 4, 12, 1, 18, 0xB9C1CB);
-		}
-		text(tab_title(&browser.tabs[i]), x + 12, 26, active ? INK : 0x55606D, 13, TRUE, w - 4 - 12 - 26);
-		cross(x + w - 4 - 15, 21, 4, active ? INK : MUTED);
+		if (active)
+			orange_ui_tab(WINDOW, x, 6, w - 4, TABBAR - 6);
+		else if (i + 1 != browser.active)
+			fill(x + w - 4, 13, 1, 16, color.hairline);
+		text(tab_title(&browser.tabs[i]), x + 14, 26, active ? color.text : color.secondary, 13, TRUE, w - 4 - 14 - 28);
+		orange_ui_symbol(WINDOW, SYMBOL_CLOSE, x + w - 4 - 23, 14, 14, active ? color.symbol : color.secondary);
 	}
-	if (browser.count < MAX_TABS) {
-		fill(plus_x() + 7, 20, 14, 2, INK);
-		fill(plus_x() + 13, 14, 2, 14, INK);
-	}
+	if (browser.count < MAX_TABS)
+		orange_ui_symbol(WINDOW, SYMBOL_PLUS, plus_x() + 5, 12, 18, color.symbol);
 	orange_peel_commit(0, 0, browser.window.width, TABBAR);
 }
 
 static void draw_toolbar(void)
 {
 	WebKitWebView *web_view = ACTIVE->web_view;
-	fill(0, TABBAR, browser.window.width, TOOLBAR, BAR);
-	fill(0, CONTENT_Y - 1, browser.window.width, 1, LINE);
+	orange_ui_colors(&color);
+	fill(0, TABBAR, browser.window.width, TOOLBAR, color.toolbar);
+	fill(0, CONTENT_Y - 1, browser.window.width, 1, color.hairline);
 	gboolean enabled[BUTTON_COUNT] = {
 		webkit_web_view_can_go_back(web_view),
 		webkit_web_view_can_go_forward(web_view),
 		TRUE,
 	};
 	for (int b = 0; b < BUTTON_COUNT; b++)
-		icon(b, button_x(b) + 16, TABBAR + TOOLBAR / 2, enabled[b] ? INK : 0xC4C9D0);
+		orange_ui_symbol(WINDOW, (unsigned)b, button_x(b) + 7, TABBAR + TOOLBAR / 2 - 9, 18, enabled[b] ? color.symbol : color.disabled);
 
 	int fx = field_x(), fw = browser.window.width - fx - 12;
-	rounded(fx, TABBAR + 9, fw, 30, 8, browser.editing ? ACCENT : LINE);
-	rounded(fx + 1, TABBAR + 10, fw - 2, 28, 7, FIELD);
+	orange_ui_field(WINDOW, fx, TABBAR + 9, fw, 30, browser.editing);
+	/* A padlock for a page that came over an encrypted connection. */
+	const gboolean secure = !browser.editing && g_str_has_prefix(browser.address->str, "https://");
+	if (secure)
+		orange_ui_symbol(WINDOW, SYMBOL_LOCK, fx + 10, TABBAR + 17, 14, color.secondary);
+	const int tx = fx + (secure ? 29 : 12);
 	const char *shown = browser.address->len ? browser.address->str : "Search or enter an address";
-	int advance = text(shown, fx + 12, TABBAR + 29, browser.address->len ? INK : MUTED, 14, TRUE, fw - 24);
+	int advance = text(shown, tx, TABBAR + 29, browser.address->len ? color.text : color.placeholder, 14, TRUE, fx + fw - 12 - tx);
 	if (browser.editing)
-		fill(fx + 12 + advance + 1, TABBAR + 16, 1, 17, ACCENT);
+		fill(tx + advance + 1, TABBAR + 16, 1, 17, color.accent);
 	double progress = ACTIVE->progress;
 	if (progress > 0 && progress < 1)
-		fill(0, CONTENT_Y - 2, (int)(browser.window.width * progress), 2, ACCENT);
+		fill(0, CONTENT_Y - 2, (int)(browser.window.width * progress), 2, color.accent);
 	orange_peel_commit(0, TABBAR, browser.window.width, TOOLBAR);
 }
 
@@ -825,6 +799,21 @@ static gboolean report_frames(gpointer data)
 	return G_SOURCE_CONTINUE;
 }
 
+/* Pages that have a dark version show it with the dark theme. */
+static void apply_theme(void)
+{
+	orange_ui_colors(&color);
+	wpe_settings_set_boolean(wpe_display_get_settings(browser.display), WPE_SETTING_DARK_MODE, color.dark,
+	                         WPE_SETTINGS_SOURCE_APPLICATION, NULL);
+}
+
+static void theme_changed(void)
+{
+	apply_theme();
+	draw_tabs();
+	draw_toolbar();
+}
+
 static gboolean dispatch(gpointer data)
 {
 	PeelEvent *e = data;
@@ -836,6 +825,8 @@ static gboolean dispatch(gpointer data)
 		handle_mouse(e);
 	else if (e->kind == 4)
 		handle_wheel(e);
+	else if (e->kind == 6)
+		theme_changed();
 	else if (e->kind == 3)
 		g_main_loop_quit(browser.loop);
 	return G_SOURCE_REMOVE;
@@ -873,6 +864,10 @@ int main(int argc, char **argv)
 	g_setenv("WPE_SHELL_MEDIA_DISK_CACHE_PATH", PROFILE "/media", TRUE);
 	g_mkdir_with_parents(PROFILE "/media", 0700);
 	printf("orange-browser: website data in %s\n", data_dir);
+	/* Web pages show local times in the computer's own zone. */
+	char zone[49];
+	if (orange_timezone_name(zone))
+		g_setenv("TZ", zone, TRUE);
 
 	/* The largest video a site may send. Video is decoded on the processor
 	 * (there is no graphics chip to help), and sites choose a stream by
@@ -904,7 +899,10 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	browser.address = g_string_new(NULL);
-	fill(0, 0, browser.window.width, browser.window.height, 0xFFFFFF);
+	FT_Fixed axes[] = { 14 << 16, 470 << 16 }; /* optical size, weight */
+	FT_Set_Var_Design_Coordinates(browser.face, 2, axes);
+	orange_ui_colors(&color);
+	fill(0, 0, browser.window.width, browser.window.height, color.canvas);
 	orange_peel_commit(0, 0, browser.window.width, browser.window.height);
 
 	OrangeSurface surface = {
@@ -918,6 +916,7 @@ int main(int argc, char **argv)
 		return 1;
 	}
 	wpe_display_set_primary(browser.display);
+	apply_theme();
 
 	browser.settings = webkit_settings_new();
 	webkit_settings_set_enable_webgl(browser.settings, FALSE);

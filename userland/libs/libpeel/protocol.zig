@@ -28,6 +28,9 @@ pub const WindowFlags = struct {
     /// window up, so a document with unsaved changes can ask first. A
     /// second press on the button closes it regardless.
     pub const confirms_close: u32 = 1 << 4;
+    /// The content is dark in every theme (Terminal, Calculator): a title
+    /// bar to match.
+    pub const dark: u32 = 1 << 5;
 };
 
 /// The applications Peel knows: the dock, the menu bar's app name, Spotlight
@@ -88,7 +91,7 @@ pub const Op = struct {
     pub const input: u32 = 129;
     /// Peel -> client: the user pressed the window's close button.
     pub const close_requested: u32 = 130;
-    /// Peel -> panel: current desktop palette (u32), on creation and changes.
+    /// Peel -> client: the theme changed (u32); also to a panel on creation.
     pub const appearance: u32 = 132;
     /// Peel -> client: please draw at this size (Configure).
     pub const configure: u32 = 133;
@@ -150,6 +153,9 @@ pub const DisplayInfo = extern struct {
     scale: u32,
     max_width: u32,
     max_height: u32,
+    /// The desktop's theme (2 is the dark one), so a window is drawn in the
+    /// right colours from its first frame. Changes arrive as Op.appearance.
+    theme: u32,
 };
 
 /// Request to create a window. `shm_name` names a buffer the client has

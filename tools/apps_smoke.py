@@ -75,7 +75,7 @@ def main():
         time.sleep(.5)
         g.screenshot("01-calculator")
         orange = g.pixel(key_at(3, 1)[0] - 16, key_at(3, 1)[1] + 14)
-        assert close_enough(orange, (0xF2, 0x8A, 0x1E)), f"operator key colour {orange}"
+        assert close_enough(orange, (0xD9, 0x58, 0x0F)), f"operator key colour {orange}"
         display = g.pixel(cx + 30, cy + 30)
         assert max(display) < 60, f"display colour {display}"
         g.key("esc")

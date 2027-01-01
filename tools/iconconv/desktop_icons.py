@@ -55,7 +55,7 @@ TABLE += [(n, "symbol", s, SYMBOL, c) for n, s, c in (
     ("sym_bell", "bell", NEUTRAL), ("sym_lock", "lock", NEUTRAL), ("sym_user", "user", NEUTRAL), ("sym_display", "display", NEUTRAL),
     ("sym_keyboard", "keyboard", NEUTRAL), ("sym_clock", "clock", NEUTRAL), ("sym_info", "info", NEUTRAL), ("sym_eye", "eye", NEUTRAL),
     ("sym_pencil", "pencil", NEUTRAL), ("sym_folder_plus", "folder_plus", NEUTRAL), ("sym_restore", "restore", NEUTRAL),
-    ("sym_save", "save", NEUTRAL), ("sym_image", "image", NEUTRAL), ("sym_disk", "disk", NEUTRAL), ("sym_plus", "plus", NEUTRAL), ("sym_minus", "minus", NEUTRAL))]
+    ("sym_save", "save", NEUTRAL), ("sym_image", "image", NEUTRAL), ("sym_disk", "disk", NEUTRAL), ("sym_reload", "reload", NEUTRAL), ("sym_plus", "plus", NEUTRAL), ("sym_minus", "minus", NEUTRAL))]
 TABLE += [(n, "cursor", n, (44, 40), 0) for n in ("pointer", "cursor_resize_h", "cursor_resize_v", "cursor_resize_nwse", "cursor_resize_nesw")]
 # The lock screen shows this one large.
 EXTRA = {"sym_user": (104, 48, 40, 36, 32, 28)}

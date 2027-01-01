@@ -844,12 +844,13 @@ fn centeredLabel(s: *ui.Surface, text: []const u8, y: i32, scale: i32, color: u3
 }
 
 fn paintLook(s: *ui.Surface, area: ui.Rect) void {
+    const T = ui.Tone;
     const box = lookBox();
     const H = app.height();
     const c = contentArea();
     var look_buf: [140]u8 = undefined;
-    ui.label(s, ui.elide(&look_buf, look_name[0..look_name_len], box.w - 12), box.x + 6, BAR + 26, 1, 0x253247);
-    s.rounded(box, 10, 0xF4F7FB, 255);
+    ui.label(s, ui.elide(&look_buf, look_name[0..look_name_len], box.w - 12), box.x + 6, BAR + 26, ui.Text.strong, T.text);
+    ui.sunken(s, box, 12, T.base);
     var status_buf: [120]u8 = undefined;
     var size_buf: [24]u8 = undefined;
     var status: []const u8 = "";
@@ -871,17 +872,17 @@ fn paintLook(s: *ui.Surface, area: ui.Rect) void {
                     line[used] = if (ch == '\t') ' ' else ch;
                     used += 1;
                 }
-                ui.monoLabel(s, line[0..used], box.x + 14, box.y + 16 + @as(i32, @intCast(row - preview_page * lines)) * 18, 0x556378);
+                ui.monoLabel(s, line[0..used], box.x + 14, box.y + 16 + @as(i32, @intCast(row - preview_page * lines)) * 18, T.secondary);
             }
             s.setClip(area);
             status = std.fmt.bufPrint(&status_buf, "{d} bytes{s} / Page {d} of {d}", .{ preview_len, if (preview_capped) " (64 KiB limit)" else "", preview_page + 1, @max(1, (preview_lines + lines - 1) / lines) }) catch "";
-            if (preview_page > 0) ui.icon(s, .chevron_left, pageButton(0).x + 11, H - 42, 20);
-            if ((preview_page + 1) * lines < preview_lines) ui.icon(s, .chevron_right, pageButton(1).x + 11, H - 42, 20);
+            if (preview_page > 0) ui.iconTint(s, .chevron_left, pageButton(0).x + 11, H - 42, 20, T.symbol);
+            if ((preview_page + 1) * lines < preview_lines) ui.iconTint(s, .chevron_right, pageButton(1).x + 11, H - 42, 20, T.symbol);
         },
         .binary => {
             ui.icon(s, .document, box.x + @divTrunc(box.w - 64, 2), box.y + 28, 64);
             const t = "No text preview for this file.";
-            ui.label(s, t, box.x + @divTrunc(box.w - ui.textWidth(t, 1), 2), box.y + 112, 1, 0x556378);
+            ui.label(s, t, box.x + @divTrunc(box.w - ui.textWidth(t, 1), 2), box.y + 112, 1, T.secondary);
             status = "Binary preview unavailable";
         },
         .picture => if (picture) |*p| {
@@ -894,27 +895,28 @@ fn paintLook(s: *ui.Surface, area: ui.Rect) void {
             ui.icon(s, .folder, box.x + @divTrunc(box.w - 96, 2), box.y + @max(12, @divTrunc(box.h - 150, 2)), 96);
             var buf: [48]u8 = undefined;
             const t = std.fmt.bufPrint(&buf, "{d} {s}", .{ look_items, if (look_items == 1) "item" else "items" }) catch "";
-            ui.label(s, t, box.x + @divTrunc(box.w - ui.textWidth(t, 1), 2), box.y + @max(12, @divTrunc(box.h - 150, 2)) + 116, 1, 0x556378);
+            ui.label(s, t, box.x + @divTrunc(box.w - ui.textWidth(t, 1), 2), box.y + @max(12, @divTrunc(box.h - 150, 2)) + 116, 1, T.secondary);
             status = "Folder";
         },
         .problem => {
-            ui.label(s, ui.fitting(look_problem, box.w - 48), box.x + 24, box.y + 42, 1, 0xB05251);
+            ui.label(s, ui.fitting(look_problem, box.w - 48), box.x + 24, box.y + 42, 1, T.bad);
             status = "Quick Look";
         },
         .closed => {},
     }
-    ui.label(s, ui.fitting(status, pageButton(0).x - 16 - (c.x + 10)), c.x + 10, H - 36, 1, 0x778397);
+    ui.label(s, ui.fitting(status, pageButton(0).x - 16 - (c.x + 10)), c.x + 10, H - 36, 1, T.secondary);
 }
 
 fn paintItems(s: *ui.Surface, area: ui.Rect) void {
     const W = app.width();
     const c = contentArea();
     const pointer = app.pointer;
+    const T = ui.Tone;
     if (!grid_view) {
-        ui.label(s, "Name", c.x + 44, c.y + 4, 1, 0x7A7D84);
-        ui.label(s, "Size", W - 186, c.y + 4, 1, 0x7A7D84);
-        ui.label(s, "Kind", W - 100, c.y + 4, 1, 0x7A7D84);
-        s.fill(.{ .x = c.x + 12, .y = c.y + 20, .w = c.w - 24, .h = 1 }, 0xE6E9EE);
+        ui.label(s, "Name", c.x + 44, c.y + 4, ui.Text.section, T.secondary);
+        ui.label(s, "Size", W - 186, c.y + 4, ui.Text.section, T.secondary);
+        ui.label(s, "Kind", W - 100, c.y + 4, ui.Text.section, T.secondary);
+        s.hairline(c.x + 12, c.y + 20, c.w - 24, false, T.hairline, 255);
     }
     const per = perPage();
     for (page * per..@min(count, (page + 1) * per)) |i| {
@@ -923,19 +925,19 @@ fn paintItems(s: *ui.Surface, area: ui.Rect) void {
         const chosen = selected == i;
         const hot = pointer.hover == 100 + i;
         if (grid_view) {
-            if (chosen or hot) s.rounded(r, 11, if (chosen) 0xD6E6FC else 0xEDF4FD, 255);
+            if (chosen or hot) s.rounded(r, 12, if (chosen) T.accent_soft else T.hover, 255);
             ui.icon(s, entryIcon(i), r.x + 24, r.y + 8, 64);
             var name_buf: [140]u8 = undefined;
             const shown = ui.elide(&name_buf, name, 102);
             // The selected name sits on an accent pill, as in the Finder.
-            if (chosen) s.rounded(.{ .x = r.x + @divTrunc(r.w - ui.textWidth(shown, 1), 2) - 5, .y = r.y + 80, .w = ui.textWidth(shown, 1) + 10, .h = 20 }, 5, ui.Tone.accent, 255);
+            if (chosen) s.rounded(.{ .x = r.x + @divTrunc(r.w - ui.textWidth(shown, 1), 2) - 5, .y = r.y + 80, .w = ui.textWidth(shown, 1) + 10, .h = 20 }, 7, T.accent_fill, 255);
             s.setClip(ui.Rect.intersect(area, .{ .x = r.x + 2, .y = r.y + 78, .w = 108, .h = 24 }));
-            ui.label(s, shown, r.x + @divTrunc(r.w - ui.textWidth(shown, 1), 2), r.y + 87, 1, if (chosen) 0xFFFFFF else 0x253247);
+            ui.label(s, shown, r.x + @divTrunc(r.w - ui.textWidth(shown, 1), 2), r.y + 87, 1, if (chosen) 0xFFFFFF else T.text);
             s.setClip(area);
         } else {
-            const ink: u32 = if (chosen) 0xFFFFFF else 0x253247;
-            const dim: u32 = if (chosen) 0xE6EFFD else 0x8994A5;
-            if (chosen) s.rounded(r, 5, ui.Tone.accent, 255) else if (hot) s.rounded(r, 5, 0xEDF4FD, 255) else if (i % 2 == 1) s.rounded(r, 5, 0xF6F8FB, 255);
+            const ink: u32 = if (chosen) 0xFFFFFF else T.text;
+            const dim: u32 = if (chosen) 0xFFE9DE else T.secondary;
+            if (chosen) s.rounded(r, 7, T.accent_fill, 255) else if (hot) s.rounded(r, 7, T.hover, 255) else if (i % 2 == 1) s.rounded(r, 7, T.sidebar, if (T.dark) 255 else 150);
             ui.icon(s, entryIcon(i), r.x + 8, r.y + 3, 18);
             var name_buf: [140]u8 = undefined;
             ui.label(s, ui.elide(&name_buf, name, r.w - 32 - 190), r.x + 32, r.y + 8, 1, ink);
@@ -953,12 +955,12 @@ fn paint(area: ui.Rect) void {
     const H = app.height();
     const T = ui.Tone;
     const pointer = app.pointer;
-    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, 0xFFFFFF);
+    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, T.canvas);
     // Sidebar, full height: the window buttons sit on its top.
     s.fill(.{ .x = 0, .y = 0, .w = SIDEBAR_W, .h = H }, T.sidebar);
-    s.fill(.{ .x = SIDEBAR_W - 1, .y = 0, .w = 1, .h = H }, T.hairline);
+    s.hairline(SIDEBAR_W - 1, 0, H, true, T.hairline, 255);
     s.fill(.{ .x = SIDEBAR_W, .y = 0, .w = W - SIDEBAR_W, .h = BAR }, T.toolbar);
-    s.fill(.{ .x = SIDEBAR_W, .y = BAR - 1, .w = W - SIDEBAR_W, .h = 1 }, T.hairline);
+    s.hairline(SIDEBAR_W, BAR - 1, W - SIDEBAR_W, false, T.hairline, 255);
     for ([_]ui.Rect{ backButton(), upButton() }, 0..) |r, i| {
         var st = ui.ControlState.of(pointer, @intCast(i + 1));
         st.enabled = look != .closed or (if (i == 0) history_count > 0 else path_len > 1);
@@ -981,7 +983,7 @@ fn paint(area: ui.Rect) void {
     // The folder's name, between the buttons and the actions.
     const title_x = upButton().right() + 14;
     var title_buf: [140]u8 = undefined;
-    ui.label(&s, ui.elide(&title_buf, titleText(), toolButton(0).x - 10 - title_x), title_x, 22, 1, T.text);
+    ui.label(&s, ui.elide(&title_buf, titleText(), toolButton(0).x - 10 - title_x), title_x, 22, ui.Text.strong, T.text);
     ui.searchField(&s, searchRect(), query.text(), if (search_active) "Type to filter..." else "Search", search_active);
     const view = viewControl();
     const view_hover: ?usize = if (pointer.hover == 30) 0 else if (pointer.hover == 31) 1 else null;
@@ -992,15 +994,15 @@ fn paint(area: ui.Rect) void {
         const seg2 = ui.segment(view, 2, 1);
         for (0..3) |j| s.rounded(.{ .x = seg2.x + 9, .y = 19 + @as(i32, @intCast(j)) * 6, .w = 14, .h = 2 }, 1, if (!grid_view) T.accent else T.symbol, 255);
     }
-    ui.label(&s, "Favourites", 18, BAR + 8, 1, T.secondary);
+    ui.label(&s, "Favourites", 18, BAR + 8, ui.Text.section, T.secondary);
     for (places, 0..) |place, i| {
         const r = sidebarRow(i);
         const active = std.mem.eql(u8, path(), place.path);
-        if (active or pointer.hover == 10 + i) s.rounded(r, 6, if (pointer.pressed == 10 + i) 0xCAD8E8 else if (active) 0xD7E0EB else 0xE3E4E8, 255);
-        ui.icon(&s, place.icon, r.x + 8, r.y + 5, 18);
-        ui.label(&s, ui.fitting(place.name, r.w - 40), r.x + 33, r.y + 10, 1, 0x3D4046);
+        ui.sidebarItem(&s, r, active, pointer.hover == 10 + i, pointer.pressed == 10 + i);
+        ui.iconTint(&s, place.icon, r.x + 8, r.y + 5, 18, if (active) T.accent else T.symbol);
+        ui.label(&s, ui.fitting(place.name, r.w - 40), r.x + 33, r.y + 10, if (active) ui.Text.strong else ui.Text.body, T.text);
     }
-    s.fill(.{ .x = 20, .y = H - 71, .w = SIDEBAR_W - 40, .h = 1 }, 0xDFE6EF);
+    s.hairline(20, H - 71, SIDEBAR_W - 40, false, T.hairline, 255);
     // Real space on the data disk, or why nothing can be saved.
     var space_buf: [48]u8 = undefined;
     var size_buf: [24]u8 = undefined;
@@ -1008,36 +1010,36 @@ fn paint(area: ui.Rect) void {
     if (has_data) if (pulp.statfs("/data")) |fs| {
         space = std.fmt.bufPrint(&space_buf, "{s} available", .{model.sizeText(fs.free_bytes, &size_buf)}) catch "";
     } else |_| {};
-    ui.label(&s, "Data disk", 20, H - 57, 1, 0x778397);
-    ui.label(&s, ui.fitting(space, SIDEBAR_W - 36), 20, H - 34, 1, 0x778397);
+    ui.label(&s, "Data disk", 20, H - 57, ui.Text.section, T.secondary);
+    ui.label(&s, ui.fitting(space, SIDEBAR_W - 36), 20, H - 34, 1, T.secondary);
 
     const c = contentArea();
     if (look != .closed) {
         paintLook(&s, area);
     } else if (message.len > 0) {
-        centeredLabel(&s, message, BAR + 91, 1, 0xB05251);
+        centeredLabel(&s, message, BAR + 91, 1, T.bad);
     } else if (count == 0) {
         ui.icon(&s, if (trash) .trash else .folder, c.x + @divTrunc(c.w - 86, 2), BAR + 79, 86);
-        centeredLabel(&s, if (query.len > 0) "No matches" else if (trash) "Trash is empty" else "An empty folder", BAR + 186, 2, 0x253247);
-        centeredLabel(&s, if (query.len > 0) "Try another name. Esc clears the search." else if (trash) "Items you move to the Trash appear here." else if (writableHere()) "Use New Folder, or save a document here." else "There are no items to show here.", BAR + 232, 1, 0x778397);
+        centeredLabel(&s, if (query.len > 0) "No matches" else if (trash) "Trash is empty" else "An empty folder", BAR + 186, 2, T.text);
+        centeredLabel(&s, if (query.len > 0) "Try another name. Esc clears the search." else if (trash) "Items you move to the Trash appear here." else if (writableHere()) "Use New Folder, or save a document here." else "There are no items to show here.", BAR + 232, 1, T.secondary);
     } else paintItems(&s, area);
 
     if (look == .closed) {
         var b: [96]u8 = undefined;
         s.setClip(ui.Rect.intersect(area, .{ .x = c.x + 10, .y = H - 80, .w = c.w - 20, .h = 24 }));
-        ui.label(&s, path(), c.x + 10, H - 67, 1, 0x8A8D93);
+        ui.label(&s, path(), c.x + 10, H - 67, 1, T.secondary);
         s.setClip(area);
         const status = if (note.len > 0) note else std.fmt.bufPrint(&b, "{d}/{d} items{s} / Page {d}", .{ count, total, if (listing_capped) " (256 limit)" else "", page + 1 }) catch "";
-        s.fill(.{ .x = c.x + 2, .y = H - 51, .w = c.w - 4, .h = 1 }, 0xEDF1F6);
-        ui.label(&s, ui.fitting(status, pageButton(0).x - 16 - (c.x + 10)), c.x + 10, H - 36, 1, if (note.len > 0 and note_bad) 0xB05251 else 0x778397);
+        s.hairline(c.x, H - 51, c.w, false, T.hairline, 255);
+        ui.label(&s, ui.fitting(status, pageButton(0).x - 16 - (c.x + 10)), c.x + 10, H - 36, 1, if (note.len > 0 and note_bad) T.bad else T.secondary);
         for (0..2) |i| {
             const id = 20 + i;
-            if (pointer.hover == id) s.rounded(pageButton(i), 7, if (pointer.pressed == id) 0xDFEBFC else 0xEDF4FD, 255);
+            if (pointer.hover == id) s.rounded(pageButton(i), 8, if (pointer.pressed == id) T.pressed else T.hover, 255);
         }
-        if (page > 0) ui.icon(&s, .chevron_left, pageButton(0).x + 11, H - 42, 20);
-        if ((page + 1) * perPage() < count) ui.icon(&s, .chevron_right, pageButton(1).x + 11, H - 42, 20);
+        if (page > 0) ui.iconTint(&s, .chevron_left, pageButton(0).x + 11, H - 42, 20, T.symbol);
+        if ((page + 1) * perPage() < count) ui.iconTint(&s, .chevron_right, pageButton(1).x + 11, H - 42, 20, T.symbol);
     } else {
-        s.fill(.{ .x = c.x + 2, .y = H - 51, .w = c.w - 4, .h = 1 }, 0xEDF1F6);
+        s.hairline(c.x, H - 51, c.w, false, T.hairline, 255);
     }
 
     if (sheet != .none) {

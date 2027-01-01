@@ -95,9 +95,9 @@ rounded windows with soft shadows. The controls work: close, minimize and
 restore, zoom, switch apps, reveal the desktop, and choose a wallpaper.
 Welcome, Terminal, Clock, and About share the new visual language.
 The dock now includes **Files and Trash**, with richer shared icons and a
-redesigned Welcome hub. Original SVG app/interface icons, full-colour gradients,
-and real CPU backdrop blur now replace flat artwork and tint-only shell panels.
-Welcome, Clock, and About use rounded glass cards. Files now opens in a
+redesigned Welcome hub. Every window follows one design in a light and a true dark version,
+[Porcelain and Graphite](docs/design/017-porcelain-and-graphite.md): smooth
+corners, one-pixel lit edges, soft shadows, and even letter spacing. Files now opens in a
 [native folder grid](docs/screenshots/refined-files.png) with a working
 list/grid switcher; it browses real guest folders and previews text;
 Trash inspects `/Trash`. Both are currently read-only—move, restore, and
@@ -108,10 +108,11 @@ edits it while focused. Directory enumeration now continues beyond the former
 32-entry syscall limit (the UI explicitly caps each folder at 256 entries).
 ASCII text previews read up to 64 KiB and support Page Up/Down or footer arrows,
 with a visible truncation notice. This is not recursive content search or editing.
-The desktop now renders at **2560×1600 with a 2x backing scale**, including
-antialiased terminal text and pointer geometry. The top-right corner shows
-the **real weekday, date, and live time** from the hardware clock, using
-India time by default (`-Dtimezone-minutes=330`).
+The desktop draws at **2x, at the exact size of the Mac's own screen** on Apple
+Silicon (2940×1848 on a 13-inch MacBook Air) and at 2560×1600 on the PC build,
+so nothing is stretched. The top-right corner shows the **real weekday, date,
+and live time** in the Mac's own time zone; without a Mac to ask it uses the
+zone it was built with (`-Dtimezone-minutes=330`, India, by default).
 Click the date for a frosted calendar with month navigation, a Today shortcut,
 and a working Open Clock button. Welcome adds glass-framed artwork and quick
 Windows, Trash, and About shortcuts; blank clicks no longer repaint the hub.
@@ -370,7 +371,8 @@ there too, with 1080p video at 60 frames a second. On an Apple Silicon Mac
 `scripts/run-desktop.sh` starts this system. The plan, the numbers and the
 limits are in
 [015](docs/design/015-arm64-native.md); what we take from Parallels Desktop is
-in [016](docs/design/016-lessons-from-parallels.md).
+in [016](docs/design/016-lessons-from-parallels.md); the look of the windows is
+in [017](docs/design/017-porcelain-and-graphite.md).
 
 Userland defaults to `ReleaseSafe` when the kernel is built in Debug mode,
 so software graphics remain responsive while retaining bounds checks. Use

@@ -124,7 +124,7 @@ def main():
         print(f"PASS title bars are 28 points; the close button sits at 14,14 {red}", flush=True)
 
         # 2. Resize the terminal from its corner, then its left edge.
-        term = window_id(g, "Squeeze - juice")
+        term = window_id(g, "Terminal")
         fx, fy, fw, fh, *_ = last_frame(g, term)
         assert frames(g, term, "opened")[0] and "resizable" in g.log()
         drag(g, fx + fw + 1, fy + fh + 1, fx + fw + 161, fy + fh + 81)

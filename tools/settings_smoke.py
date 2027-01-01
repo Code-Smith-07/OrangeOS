@@ -45,7 +45,7 @@ class StandInCompanion(threading.Thread):
     def __init__(self, path, token):
         super().__init__(daemon=True)
         self.path, self.token = path, token
-        self.state = {"wifi": True, "bluetooth": True, "volume": 25, "brightness": 50, "battery": 15}
+        self.state = {"zone": ("Europe/Berlin", 3600), "wifi": True, "bluetooth": True, "volume": 25, "brightness": 50, "battery": 15}
         self.commands = []
         self.refuse_next = False
         self.stop = False
@@ -73,7 +73,7 @@ class StandInCompanion(threading.Thread):
         if method == 2:
             return 1, {"provider": "macos", "mode": "host_consent", "operations": ["host.hardware"]}
         if method == 3:
-            return 1, {"provider": "macos", "unix_seconds": int(time.time()), "timezone": "UTC", "utc_offset_seconds": 0, "os_version": "stand-in"}
+            return 1, {"provider": "macos", "unix_seconds": int(time.time()), "timezone": self.state["zone"][0], "utc_offset_seconds": self.state["zone"][1], "os_version": "stand-in"}
         if method == 4:
             return 1, {"status": "pong"}
         if method == 5:
@@ -265,9 +265,17 @@ def main():
         g.until(lambda: "preferences saved, theme 2, reduce motion 1" in g.log(), "both are saved")
         time.sleep(.6)
         g.screenshot("05-settings-appearance")
+        # The dark theme is dark inside the window too, not only around it.
+        dark = g.pixel(cx + 500, cy + 500)
+        assert max(dark) < 50, f"Settings stayed light in the dark theme: {dark}"
         g.click(cx + 580, cy + 90)
         g.until(lambda: "desktop: theme 0 Coastal Glass" in g.log(), "and back to Coastal")
+        g.until(lambda: min(g.pixel(cx + 500, cy + 500)) > 220, "light again inside the window")
         print("PASS Appearance in Settings changes and saves the theme and Reduce motion", flush=True)
+
+        # The clock follows the Mac's time zone, also when it changes.
+        assert "host-agent: time zone Europe/Berlin, 60 minutes from UTC" in g.log(), "the Mac's time zone was not taken"
+        mac.state["zone"] = ("Asia/Kathmandu", 20700)
 
         # 5. A password, then the lock screen.
         pane(7)
@@ -297,6 +305,8 @@ def main():
         g.key("ret")
         g.until(lambda: "desktop: unlocked" in g.log(), "the password unlocks it", 30)
         print("PASS the screen locks by itself after a minute without input", flush=True)
+        g.until(lambda: "host-agent: time zone Asia/Kathmandu, 345 minutes from UTC" in g.log(), "a new time zone on the Mac arrives", 30)
+        print("PASS the clock follows the Mac's time zone", flush=True)
         spotlight(g, "lock")
         g.until(lambda: "desktop: locked (the Orange menu)" in g.log(), "Lock Screen locks")
         time.sleep(1)

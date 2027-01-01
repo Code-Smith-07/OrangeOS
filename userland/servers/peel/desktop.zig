@@ -6,6 +6,7 @@ const font = @import("font.zig");
 const Rect = gfx.Rect;
 const Surface = gfx.Surface;
 const pulp = @import("pulp");
+const image = @import("image");
 const overview = @import("overview.zig");
 const host_model = @import("host_model");
 pub const spotlight = @import("spotlight.zig");
@@ -137,22 +138,37 @@ pub const ThemeColors = struct {
     dock: u32,
     panel: u32,
     hover: u32,
-    rim: u32,
-    // Light materials catch a bright edge; dark materials rely on silhouette
-    // and shadow, without a luminous one-point outline.
-    edge_highlights: bool = true,
+    /// The accent as a fill under white text.
+    accent_fill: u32,
+    dark: bool = false,
     frame: u32,
     frame_inactive: u32,
     frame_text: u32,
 };
 pub const THEME_NAMES = [_][]const u8{ "Coastal Glass", "Citrus Atelier", "Midnight Aurora" };
+// The windows' colours are the apps' own (ui.zig): Porcelain and Graphite.
+const P = ui.PORCELAIN;
+const G = ui.GRAPHITE;
 const THEMES = [_]ThemeColors{
-    .{ .ink = 0x26313E, .muted = 0x78818D, .accent = 0x1689DB, .surface = 0xFFFFFF, .bar = 0xF2FAFF, .dock = 0xF1F5F8, .panel = 0xF4FAFF, .hover = 0xD9EFFD, .rim = 0xFFFFFF, .frame = 0xF5F5F7, .frame_inactive = 0xECEDEF, .frame_text = 0x36383D },
-    .{ .ink = 0x4A2B36, .muted = 0x816A74, .accent = 0xDF5D32, .surface = 0xFFF9F4, .bar = 0xFFF3E9, .dock = 0xFFEDE5, .panel = 0xFFF4EE, .hover = 0xFFE4D8, .rim = 0xFFFFFF, .frame = 0xFFF7F1, .frame_inactive = 0xF6E4DF, .frame_text = 0x4A2B36 },
-    .{ .ink = 0xF4F7FF, .muted = 0xBDC9E0, .accent = 0x69E5E0, .surface = 0x263556, .bar = 0x14243F, .dock = 0x1E3154, .panel = 0x1C2D4B, .hover = 0x345272, .rim = 0xBAD8FB, .edge_highlights = false, .frame = 0x233653, .frame_inactive = 0x1A2942, .frame_text = 0xF4F7FF },
+    .{ .ink = 0x1B1F27, .muted = 0x5D636E, .accent = P.accent, .accent_fill = P.accent_fill, .surface = 0xFFFFFF, .bar = 0xF6FAFD, .dock = 0xF1F5F8, .panel = 0xF8FAFC, .hover = 0xE4E9EF, .frame = P.toolbar, .frame_inactive = P.sidebar, .frame_text = P.text },
+    .{ .ink = 0x2B1D19, .muted = 0x6F5D57, .accent = P.accent, .accent_fill = P.accent_fill, .surface = 0xFFFBF8, .bar = 0xFFF6EF, .dock = 0xFFF0E8, .panel = 0xFFF8F3, .hover = 0xF6E4DA, .frame = P.toolbar, .frame_inactive = P.sidebar, .frame_text = P.text },
+    .{ .ink = 0xF5F5F7, .muted = 0xAFB3BD, .accent = G.accent, .accent_fill = G.accent_fill, .surface = 0x34373F, .bar = 0x14161B, .dock = 0x1D2027, .panel = 0x1E2026, .hover = 0x3E424C, .dark = true, .frame = G.toolbar, .frame_inactive = G.sidebar, .frame_text = G.text },
 };
 pub fn themeColors(index: usize) ThemeColors {
     return THEMES[index % THEMES.len];
+}
+/// The frame colours of a window that is dark in every theme.
+pub fn darkFrame(theme: ThemeColors) ThemeColors {
+    var out = theme;
+    const dark = THEMES[2];
+    out.ink = dark.ink;
+    out.muted = dark.muted;
+    out.frame = dark.frame;
+    out.frame_inactive = dark.frame_inactive;
+    out.frame_text = dark.frame_text;
+    out.surface = dark.surface;
+    out.dark = true;
+    return out;
 }
 // Peel is single-threaded. Calendar/overview retained-layer updates use the
 // same active palette as full shell paints without allocating new surfaces.
@@ -160,6 +176,7 @@ var WHITE: u32 = THEMES[0].surface;
 var INK: u32 = THEMES[0].ink;
 var MUTED: u32 = THEMES[0].muted;
 var ACCENT: u32 = THEMES[0].accent;
+var FILL: u32 = THEMES[0].accent_fill;
 var active_theme: ThemeColors = THEMES[0];
 fn activateTheme(index: usize) void {
     active_theme = themeColors(index);
@@ -167,54 +184,49 @@ fn activateTheme(index: usize) void {
     INK = active_theme.ink;
     MUTED = active_theme.muted;
     ACCENT = active_theme.accent;
+    FILL = active_theme.accent_fill;
+    _ = ui.setTheme(if (active_theme.dark) 2 else 0);
 }
-const COLORS = [_]u32{ 0xFF9258, 0x7879F1, 0xFF5B86, 0x39CFC0, 0x63B5FF, 0xA895F3 };
 // The dock: apps, then Mission Control and Settings, then Trash.
 const LABELS = [_][]const u8{ "Files", "Welcome", "Terminal", "Clock", "About", "Browser", "Text Editor", "Calculator", "Image Viewer", "Mission Control", "Settings", "Trash" };
 const DOCK_ACTIONS = [_]u16{ Action.files, Action.home, Action.terminal, Action.clock, Action.about, Action.browser, Action.editor, Action.calculator, Action.viewer, Action.overview, Action.settings_app, Action.trash };
 const DOCK_ICONS = [_]ui.Icon{ .files, .welcome, .terminal, .clock, .about, .browser, .editor, .calculator, .viewer, .windows, .appearance, .trash };
 const DOCK_APPS = [_]?usize{ 4, 0, 1, 2, 3, 7, 8, 10, 9, null, 11, 5 };
 const DOCK_W: i32 = 16 + 12 * 76 + 24;
-// Clean assets derived from the three approved concepts. The BMP resources
-// live on CitrusFS, not inside Peel's ELF (keeping the app binary lean).
-// Peel loads each once into bounded SHM and installs a read-only slice here.
-const bitmap_width: i32 = 1280;
-const bitmap_height: i32 = 800;
-pub const WALLPAPER_BYTES: usize = 54 + bitmap_width * bitmap_height * 3;
-var wallpaper_bmps: [THEMES.len]?[]const u8 = [_]?[]const u8{null} ** THEMES.len;
-pub fn installWallpaperSource(index: usize, bmp: []const u8) bool {
-    if (index >= wallpaper_bmps.len or bmp.len != WALLPAPER_BYTES or
-        bmp[0] != 'B' or bmp[1] != 'M' or bmp[28] != 24 or bmp[29] != 0)
-        return false;
-    wallpaper_bmps[index] = bmp;
-    return true;
+// The wallpaper pictures live on the system disk (/share/wallpapers), not in
+// this program. Peel decodes each once and installs it here.
+var wallpaper_pictures: [THEMES.len]?image.Image = [_]?image.Image{null} ** THEMES.len;
+pub fn installWallpaper(index: usize, picture: image.Image) void {
+    if (index < wallpaper_pictures.len and picture.width > 1 and picture.height > 1) wallpaper_pictures[index] = picture;
 }
 
-/// All three wallpapers are cached at native backing resolution. Pointer
-/// motion never re-evaluates these pixels.
+/// The wallpaper's colour at pixel (x, y) of a picture width x height large.
+/// The screen's own copy is kept, so pointer motion never evaluates these.
 pub fn wallpaperPixel(x: i32, y: i32, width: i32, height: i32, palette: usize) u32 {
-    const index = palette % wallpaper_bmps.len;
-    if (wallpaper_bmps[index]) |bmp| return bitmapPixel(x, y, width, height, bmp);
+    const index = palette % wallpaper_pictures.len;
+    if (wallpaper_pictures[index]) |*picture| {
+        // Cover the screen, keeping the picture's proportions.
+        const pw: i64 = picture.width;
+        const ph: i64 = picture.height;
+        const wide = pw * height > ph * width;
+        const shown_w = if (wide) @divTrunc(ph * width, @max(1, height)) else pw;
+        const shown_h = if (wide) ph else @divTrunc(pw * height, @max(1, width));
+        const fx = @divTrunc((pw - shown_w) * 128, 1) + @divTrunc(@as(i64, @max(0, x)) * (shown_w - 1) * 256, @max(1, width - 1));
+        const fy = @divTrunc((ph - shown_h) * 128, 1) + @divTrunc(@as(i64, @max(0, y)) * (shown_h - 1) * 256, @max(1, height - 1));
+        const x0: usize = @intCast(@min(pw - 1, fx >> 8));
+        const y0: usize = @intCast(@min(ph - 1, fy >> 8));
+        const x1 = @min(@as(usize, @intCast(pw - 1)), x0 + 1);
+        const y1 = @min(@as(usize, @intCast(ph - 1)), y0 + 1);
+        const row0 = y0 * @as(usize, @intCast(pw));
+        const row1 = y1 * @as(usize, @intCast(pw));
+        const px = picture.pixels;
+        const top = gfx.lerp(px[row0 + x0], px[row0 + x1], @truncate(@as(u64, @intCast(fx))));
+        const bottom = gfx.lerp(px[row1 + x0], px[row1 + x1], @truncate(@as(u64, @intCast(fx))));
+        return gfx.lerp(top, bottom, @truncate(@as(u64, @intCast(fy))));
+    }
     const t: u8 = @intCast(@max(0, @min(255, @divTrunc(y * 255, @max(1, height - 1)))));
     const fallback = [_][2]u32{ .{ 0x8BCBF5, 0x196ABD }, .{ 0xF4A7A7, 0xFF8A66 }, .{ 0x101A3A, 0x273D69 } };
     return gfx.lerp(fallback[index][0], fallback[index][1], t);
-}
-
-fn sourcePixel(bmp: []const u8, x: usize, y: usize) u32 {
-    const at = 54 + (y * @as(usize, bitmap_width) + x) * 3;
-    return (@as(u32, bmp[at + 2]) << 16) | (@as(u32, bmp[at + 1]) << 8) | bmp[at];
-}
-
-fn bitmapPixel(x: i32, y: i32, width: i32, height: i32, bmp: []const u8) u32 {
-    const sx: usize = @intCast(@divTrunc(@max(0, x) * (bitmap_width - 1) * 256, @max(1, width - 1)));
-    const sy: usize = @intCast(@divTrunc(@max(0, y) * (bitmap_height - 1) * 256, @max(1, height - 1)));
-    const x0 = @min(@as(usize, bitmap_width - 1), sx >> 8);
-    const y0 = @min(@as(usize, bitmap_height - 1), sy >> 8);
-    const x1 = @min(@as(usize, bitmap_width - 1), x0 + 1);
-    const y1 = @min(@as(usize, bitmap_height - 1), y0 + 1);
-    const top = gfx.lerp(sourcePixel(bmp, x0, y0), sourcePixel(bmp, x1, y0), @truncate(sx));
-    const bottom = gfx.lerp(sourcePixel(bmp, x0, y1), sourcePixel(bmp, x1, y1), @truncate(sx));
-    return gfx.lerp(top, bottom, @truncate(sy));
 }
 
 pub fn dockRect(s: *const Surface) Rect {
@@ -258,7 +270,7 @@ const ORANGE_MENU = [_]OrangeItem{
     .{ .label = "Welcome", .action = Action.home },
     .{ .label = "New Terminal Window", .action = Action.new_terminal },
     .{ .label = "Mission Control", .action = Action.overview },
-    .{ .label = "Lock Screen", .action = Action.lock, .gap = true },
+    .{ .label = "Lock Screen", .action = Action.lock },
 };
 fn orangeItem(s: *const Surface, i: usize) Rect {
     const p = popupRect(s, .menu);
@@ -453,6 +465,9 @@ pub fn hit(s: *const Surface, state: *const State, x: i32, y: i32) u16 {
 fn text(s: *const Surface, str: []const u8, x: i32, y: i32, color: u32) void {
     font.drawText(s, str, x, y, 1, color);
 }
+fn strongText(s: *const Surface, str: []const u8, x: i32, y: i32, color: u32) void {
+    font.drawText(s, str, x, y, font.styles.strong, color);
+}
 fn centered(s: *const Surface, str: []const u8, r: Rect, color: u32) void {
     text(s, str, r.x + @divTrunc(r.w - font.textWidth(str, 1), 2), r.y + @divTrunc(r.h - 8, 2), color);
 }
@@ -461,12 +476,12 @@ fn glass(s: *const Surface, r: Rect, radius: i32, opacity: u8) void {
 }
 // Exact backdrop comparison keeps live underlying windows correct, while
 // stable button hover/navigation does not rerun the expensive blur.
-var calendar_material: gfx.FrostCache(700_000) = .{};
+var calendar_material: gfx.FrostCache(1_000_000) = .{};
 var calendar_shadow: overview.Base = .{};
 pub fn calendarSourceDamage(damage: ?Rect) void {
     calendar_material.source_damage = damage;
 }
-fn glassMaterial(s: *const Surface, r: Rect, radius: i32, opacity: u8, cache: ?*gfx.FrostCache(700_000)) void {
+fn glassMaterial(s: *const Surface, r: Rect, radius: i32, opacity: u8, cache: ?*gfx.FrostCache(1_000_000)) void {
     if (cache != null) {
         // Calendar shadow uses the compositor's edge-only shadow renderer.
         // Eight translucent fills of its entire interior dominated cold opens.
@@ -485,30 +500,19 @@ fn glassMaterial(s: *const Surface, r: Rect, radius: i32, opacity: u8, cache: ?*
             gfx.windowShadow(s, r, false);
             calendar_shadow.capture(s, popupExtent(s, .calendar));
         }
-    } else {
-        var spread: i32 = 8;
-        while (spread > 0) : (spread -= 1) {
-            s.rounded(.{ .x = r.x - spread, .y = r.y + 3, .w = r.w + spread * 2, .h = r.h + spread }, radius + spread, 0x17182F, 4);
-        }
-    }
+    } else gfx.paintShadow(s, r, gfx.SHADOW_BACK, radius);
     if (cache) |material| material.paint(s, r, radius, active_theme.panel, @min(opacity, 226)) else s.frost(r, radius, active_theme.panel, @min(opacity, 226));
     glassRim(s, r, radius);
 }
 
+/// A panel's edge, as a window's: a fine dark line, and light inside it.
 fn glassRim(s: *const Surface, r: Rect, radius: i32) void {
-    if (!active_theme.edge_highlights) return;
-    // Fine luminous rim, without filling the interior a second time.
-    const inner = Rect{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = r.h - 2 };
-    var rim = s.*;
-    for ([_]Rect{
-        .{ .x = r.x, .y = r.y, .w = r.w, .h = 1 },
-        .{ .x = r.x, .y = r.y + 1, .w = 1, .h = r.h - 2 },
-        .{ .x = inner.right(), .y = r.y + 1, .w = 1, .h = r.h - 2 },
-        .{ .x = r.x, .y = inner.bottom(), .w = r.w, .h = 1 },
-    }) |strip| {
-        rim.setClip(Rect.intersect(s.clip, strip));
-        rim.rounded(r, radius, active_theme.rim, 90);
-    }
+    s.edge(r, radius, 0, 1, 0x000000, if (active_theme.dark) 130 else 30, if (active_theme.dark) 170 else 50);
+    s.edge(r, radius, 1, 1, 0xFFFFFF, if (active_theme.dark) 36 else 220, if (active_theme.dark) 14 else 40);
+}
+/// A button on a panel: a raised key.
+fn panelKey(s: *const Surface, r: Rect, radius: i32, hot: bool) void {
+    ui.raised(s, r, radius, if (hot) gfx.lerp(WHITE, active_theme.hover, 150) else WHITE);
 }
 
 /// All backdrop readers participate in damage closure. Tooltip/toast extents
@@ -567,21 +571,21 @@ fn paintCalendar(s: *const Surface, state: *const State) void {
         text(s, "Hardware clock unavailable", p.x + 20, p.y + 30, INK);
         return;
     };
-    const date = pulp.calendar.fromEpoch(seconds, pulp.timezone_minutes);
+    const date = pulp.calendar.fromEpoch(seconds, pulp.timezoneMinutes());
     const month = pulp.calendar.monthAt(date, state.month_offset);
     const months = [_][]const u8{ "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
     const weekdays = [_][]const u8{ "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
     var buf: [64]u8 = undefined;
     // A tinted date tile inside the frosted panel, rather than fake weather.
-    s.rounded(.{ .x = p.x + 12, .y = p.y + 12, .w = 336, .h = 90 }, 15, WHITE, 150);
-    text(s, weekdays[date.weekday], p.x + 25, p.y + 27, ACCENT);
+    ui.raised(s, .{ .x = p.x + 12, .y = p.y + 12, .w = 336, .h = 90 }, 14, WHITE);
+    font.drawText(s, weekdays[date.weekday], p.x + 25, p.y + 27, font.styles.strong, ACCENT);
     const day = @import("std").fmt.bufPrint(&buf, "{d}", .{date.day}) catch "";
     font.drawText(s, day, p.x + 24, p.y + 48, 3, INK);
     const time = @import("std").fmt.bufPrint(&buf, "{d}:{d:0>2} {s}", .{ if (date.hour % 12 == 0) @as(u8, 12) else date.hour % 12, date.minute, if (date.hour < 12) "AM" else "PM" }) catch "";
     text(s, time, p.x + 96, p.y + 56, INK);
     text(s, "Local time", p.x + 96, p.y + 77, MUTED);
     const title = @import("std").fmt.bufPrint(&buf, "{s} {d}", .{ months[month.month - 1], month.year }) catch "";
-    text(s, title, p.x + 24, p.y + 131, INK);
+    font.drawText(s, title, p.x + 24, p.y + 126, font.styles.title, INK);
     const names = [_][]const u8{ "S", "M", "T", "W", "T", "F", "S" };
     for (names, 0..) |name, i| {
         centered(s, name, .{ .x = p.x + 23 + @as(i32, @intCast(i)) * 45, .y = p.y + 160, .w = 42, .h = 24 }, MUTED);
@@ -591,17 +595,17 @@ fn paintCalendar(s: *const Surface, state: *const State) void {
         const index: i32 = @as(i32, month.weekday) + d - 1;
         const r = Rect{ .x = p.x + 23 + @mod(index, 7) * 45, .y = p.y + 188 + @divTrunc(index, 7) * 30, .w = 42, .h = 28 };
         const today = month.year == date.year and month.month == date.month and d == date.day;
-        if (today) s.rounded(.{ .x = r.x + 7, .y = r.y, .w = 28, .h = 28 }, 14, ACCENT, 255);
+        if (today) s.rounded(.{ .x = r.x + 7, .y = r.y, .w = 28, .h = 28 }, 14, FILL, 255);
         const label = @import("std").fmt.bufPrint(&buf, "{d}", .{d}) catch "";
-        centered(s, label, r, if (today) WHITE else INK);
+        centered(s, label, r, if (today) 0xFFFFFF else INK);
     }
     for ([_]u16{ Action.previous_month, Action.next_month, Action.today, Action.clock }) |action| {
         const r = calendarButton(s, action);
         if (action == Action.previous_month or action == Action.next_month) {
-            s.rounded(r, 9, WHITE, if (state.hover == action) 240 else 200);
-            ui.icon(s, if (action == Action.previous_month) .chevron_left else .chevron_right, r.x + 6, r.y + 4, 20);
+            panelKey(s, r, 8, state.hover == action);
+            ui.iconTint(s, if (action == Action.previous_month) .chevron_left else .chevron_right, r.x + 7, r.y + 5, 18, INK);
         } else {
-            s.rounded(r, 9, if (state.hover == action) 0xD7E5FB else WHITE, 210);
+            panelKey(s, r, 8, state.hover == action);
             centered(s, if (action == Action.today) "Today" else "Open Clock", r, ACCENT);
         }
     }
@@ -609,10 +613,10 @@ fn paintCalendar(s: *const Surface, state: *const State) void {
 
 // Two bounded caches consume 4.8 MB, preserving the exact frosted pixels.
 var bar_material: gfx.FrostCache(300_000) = .{};
-var dock_material: gfx.FrostCache(300_000) = .{};
+var dock_material: gfx.FrostCache(700_000) = .{};
 // One reusable bounded cache for the mutually exclusive shell panels. Unlike
 // snapshotting a finished UI, exact source comparison keeps live windows live.
-var panel_material: gfx.FrostCache(1_200_000) = .{};
+var panel_material: gfx.FrostCache(2_000_000) = .{};
 var overview_base: overview.Base = .{};
 var calendar_base: overview.Base = .{};
 var calendar_underlay: overview.Base = .{};
@@ -638,7 +642,7 @@ pub fn calendarValid() bool {
 }
 pub fn popupExtent(s: *const Surface, popup: Popup) Rect {
     const r = popupRect(s, popup);
-    return if (popup == .calendar) .{ .x = r.x - 14, .y = r.y - 8, .w = r.w + 28, .h = r.h + 28 } else gfx.shadowExtent(r);
+    return if (popup == .calendar) gfx.SHADOW_BACK.extent(r) else gfx.shadowExtent(r);
 }
 pub fn invalidateCalendar() void {
     calendar_base.valid = false;
@@ -677,8 +681,8 @@ fn paintOverviewCards(s: *const Surface, state: *const State) void {
         const r = windowCard(s, i);
         if (!Rect.overlaps(r, s.clip)) continue;
         const item = state.items[i];
-        s.rounded(r, 12, if (state.hover == Action.window + i) active_theme.hover else WHITE, 195);
-        s.rounded(.{ .x = r.x + 10, .y = r.y + 9, .w = 76, .h = 46 }, 5, COLORS[item.app % 6], 255);
+        panelKey(s, r, 12, state.hover == Action.window + i);
+        s.rounded(.{ .x = r.x + 10, .y = r.y + 13, .w = 76, .h = 44 }, 4, active_theme.hover, 255);
         if (item.pixels) |pixels| previews[i].paint(s, pixels, item.id, item.revision, item.width, item.height, item.stride, r.x + 12, r.y + 15);
         text(s, item.title[0..@min(26, item.title.len)], r.x + 98, r.y + 17, INK);
         text(s, if (item.hidden) "Minimized" else "Open window", r.x + 98, r.y + 40, MUTED);
@@ -700,7 +704,7 @@ pub fn paint(s: *const Surface, state: *const State) void {
     };
     if (state.popup == .calendar) s.rounded(.{ .x = s.width - 204, .y = 3, .w = 194, .h = 22 }, 7, WHITE, 100);
     if (state.seconds) |seconds| {
-        const date = pulp.calendar.fromEpoch(seconds, pulp.timezone_minutes);
+        const date = pulp.calendar.fromEpoch(seconds, pulp.timezoneMinutes());
         var date_buf: [32]u8 = undefined;
         var time_buf: [32]u8 = undefined;
         var bar_buf: [64]u8 = undefined;
@@ -722,10 +726,9 @@ pub fn paint(s: *const Surface, state: *const State) void {
     const dock = dockRect(s);
     // A translucent shelf; only light themes receive a luminous top edge.
     const shelf = Rect{ .x = dock.x, .y = dock.y + 7, .w = dock.w, .h = dock.h - 10 };
-    dock_material.paintShadowed(s, shelf, 16, active_theme.dock, 165);
-    if (active_theme.edge_highlights) s.rounded(.{ .x = shelf.x + 20, .y = shelf.y, .w = shelf.w - 40, .h = 1 }, 0, active_theme.rim, 115);
-    s.rounded(.{ .x = dockItem(s, 9).x - 7, .y = dock.y + 17, .w = 1, .h = 31 }, 0, 0x778397, 60);
-    s.rounded(.{ .x = dockItem(s, 11).x - 7, .y = dock.y + 17, .w = 1, .h = 31 }, 0, 0x778397, 60);
+    dock_material.paintShadowed(s, shelf, 20, active_theme.dock, 150);
+    glassRim(s, shelf, 20);
+    for ([_]usize{ 9, 11 }) |i| s.hairline(dockItem(s, i).x - 7, dock.y + 17, 32, true, INK, 70);
     var drawing = s.*;
     for (DOCK_ACTIONS, 0..) |action, i| {
         const r = dockItem(s, i);
@@ -736,10 +739,10 @@ pub fn paint(s: *const Surface, state: *const State) void {
             s.circle(r.x + 36, r.y + 51, 1, INK);
         };
         if (hovered) {
-            const tw = font.textWidth(LABELS[i], 1) + 24;
-            const tag = Rect{ .x = r.x + @divTrunc(r.w - tw, 2), .y = dock.y - 40, .w = tw, .h = 28 };
-            glass(s, tag, 8, 242);
-            centered(s, LABELS[i], tag, INK);
+            const tw = font.textWidth(LABELS[i], font.styles.menu) + 26;
+            const tag = Rect{ .x = r.x + @divTrunc(r.w - tw, 2), .y = dock.y - 38, .w = tw, .h = 28 };
+            glass(s, tag, 9, 242);
+            font.drawText(s, LABELS[i], tag.x + 13, tag.y + 10, font.styles.menu, INK);
         }
     }
 
@@ -754,10 +757,11 @@ pub fn paint(s: *const Surface, state: *const State) void {
     if (!Rect.overlaps(popupExtent(s, state.popup), s.clip)) return;
     const material_started = if (pulp.desktop_profile) pulp.uptimeMs() else 0;
     if (state.popup == .calendar) {
-        glassMaterial(s, p, 18, 242, &calendar_material);
+        glassMaterial(s, p, 20, 242, &calendar_material);
     } else {
-        panel_material.paintShadowed(s, p, 18, active_theme.panel, 226);
-        glassRim(s, p, 18);
+        const radius: i32 = if (state.popup == .menu or state.popup == .app_menu) 12 else 20;
+        panel_material.paintShadowed(s, p, radius, active_theme.panel, 226);
+        glassRim(s, p, radius);
     }
     const material_finished = if (pulp.desktop_profile) pulp.uptimeMs() else 0;
     switch (state.popup) {
@@ -765,9 +769,9 @@ pub fn paint(s: *const Surface, state: *const State) void {
             for (ORANGE_MENU, 0..) |item, i| {
                 const r = orangeItem(s, i);
                 const hot = state.hover == item.action;
-                if (hot) s.rounded(r, 5, ACCENT, 255);
+                if (hot) s.rounded(r, 7, FILL, 255);
                 text(s, item.label, r.x + 10, r.y + 8, if (hot) 0xFFFFFF else INK);
-                if (item.gap) s.rounded(.{ .x = r.x + 8, .y = r.bottom() + 1, .w = r.w - 16, .h = 1 }, 0, MUTED, 60);
+                if (item.gap) s.hairline(r.x + 8, r.bottom() + 1, r.w - 16, false, INK, 50);
             }
         },
         .app_menu => if (state.bar) |bar| if (state.open_menu < bar.count) {
@@ -775,26 +779,26 @@ pub fn paint(s: *const Surface, state: *const State) void {
             for (m.items[0..m.count], 0..) |item, j| {
                 const r = appMenuItem(state, j);
                 if (item.separator) {
-                    s.rounded(.{ .x = r.x + 8, .y = r.y + 4, .w = r.w - 16, .h = 1 }, 0, MUTED, 70);
+                    s.hairline(r.x + 8, r.y + 4, r.w - 16, false, INK, 50);
                     continue;
                 }
                 const hot = item.enabled and state.hover == Action.menu_item + @as(u16, @intCast(j));
-                if (hot) s.rounded(r, 5, ACCENT, 255);
+                if (hot) s.rounded(r, 7, FILL, 255);
                 const ink: u32 = if (hot) 0xFFFFFF else if (item.enabled) INK else gfx.lerp(MUTED, active_theme.panel, 110);
                 text(s, item.label, r.x + 12, r.y + 8, ink);
                 if (item.shortcut.len > 0) text(s, item.shortcut, r.right() - 12 - font.textWidth(item.shortcut, 1), r.y + 8, if (hot) 0xFFFFFF else MUTED);
             }
         },
         .notifications => {
-            font.drawText(s, "Notifications", p.x + 18, p.y + 20, 1, INK);
+            font.drawText(s, "Notifications", p.x + 18, p.y + 18, font.styles.title, INK);
             const store = state.notes;
             const count = if (store) |st| st.count else 0;
             if (count > 0) {
                 const cb = clearButton(s);
-                s.rounded(cb, 6, if (state.hover == Action.clear_notes) active_theme.hover else WHITE, 220);
+                panelKey(s, cb, 8, state.hover == Action.clear_notes);
                 centered(s, "Clear", cb, ACCENT);
             }
-            s.rounded(.{ .x = p.x + 18, .y = p.y + 52, .w = p.w - 36, .h = 1 }, 0, MUTED, 60);
+            s.hairline(p.x + 18, p.y + 52, p.w - 36, false, INK, 50);
             if (count == 0) {
                 text(s, "No notifications", p.x + 18, p.y + 78, MUTED);
             } else for (store.?.items[0..@min(count, note_rows)], 0..) |*note, i| {
@@ -814,44 +818,37 @@ pub fn paint(s: *const Surface, state: *const State) void {
             const names = [_][]const u8{ "1 Coastal", "2 Citrus", "3 Aurora" };
             for (0..3) |i| {
                 const r = paletteCard(s, i);
-                s.rounded(.{ .x = r.x - 3, .y = r.y - 3, .w = r.w + 6, .h = r.h + 6 }, 10, if (state.palette == i) ACCENT else active_theme.muted, 255);
+                if (state.palette == i) s.edge(.{ .x = r.x - 4, .y = r.y - 4, .w = r.w + 8, .h = r.h + 8 }, 13, 0, 5, ACCENT, 255, 255);
+                const shape = s.shapeOf(r, 9);
                 var yy = r.y * s.scale;
                 while (yy < r.bottom() * s.scale) : (yy += 1) {
                     var xx = r.x * s.scale;
                     while (xx < r.right() * s.scale) : (xx += 1) {
-                        const rad = 7 * s.scale;
-                        const dx = @max(@max(r.x * s.scale + rad - xx - 1, xx - (r.right() * s.scale - rad)), 0);
-                        const dy = @max(@max(r.y * s.scale + rad - yy - 1, yy - (r.bottom() * s.scale - rad)), 0);
-                        const d = dx * dx + dy * dy;
-                        if (d > rad * rad) continue;
-                        const coverage: u8 = if (d > rad * rad - 2 * rad) @intCast(@divTrunc((rad * rad - d) * 255, 2 * rad)) else 255;
+                        const coverage = shape.coverage(xx, yy);
+                        if (coverage == 0) continue;
                         const color = wallpaperPixel(xx - r.x * s.scale, yy - r.y * s.scale, r.w * s.scale, r.h * s.scale, i);
                         s.putPhysical(xx, yy, gfx.lerp(s.getPhysical(xx, yy), color, coverage));
                     }
                 }
+                s.edge(r, 9, 0, 1, 0x000000, 60, 60);
                 centered(s, names[i], .{ .x = r.x, .y = r.bottom() + 10, .w = r.w, .h = 14 }, INK);
             }
             const button = Rect{ .x = p.x + 20, .y = p.y + 210, .w = 320, .h = 40 };
-            s.rounded(button, 10, if (state.hover == Action.desktop) active_theme.hover else WHITE, 220);
+            panelKey(s, button, 10, state.hover == Action.desktop);
             centered(s, "Show / restore desktop", button, ACCENT);
-            s.rounded(.{ .x = p.x + 20, .y = p.y + 269, .w = 320, .h = 1 }, 0, active_theme.muted, 100);
-            text(s, "Display & session", p.x + 20, p.y + 286, INK);
+            s.hairline(p.x + 20, p.y + 269, 320, false, INK, 50);
+            strongText(s, "Display & session", p.x + 20, p.y + 286, INK);
             var buffer: [64]u8 = undefined;
             const dimensions = @import("std").fmt.bufPrint(&buffer, "Display  {d} x {d}  /  {d}x UI", .{ s.width * s.scale, s.height * s.scale, s.scale }) catch "Display information unavailable";
             text(s, dimensions, p.x + 20, p.y + 311, MUTED);
             text(s, "Reduce motion", p.x + 20, p.y + 337, INK);
             const sw = motionSwitch(s);
             const on = state.reduce_motion;
-            // Track: one solid colour, a glossy knob with a soft shadow.
-            s.rounded(sw, 12, if (on) ACCENT else gfx.lerp(active_theme.muted, WHITE, 120), 255);
-            s.rounded(.{ .x = sw.x + 1, .y = sw.y + 1, .w = sw.w - 2, .h = 6 }, 5, WHITE, if (on) 40 else 70);
-            const knob_x = if (on) sw.right() - 23 else sw.x + 2;
-            s.rounded(.{ .x = knob_x, .y = sw.y + 3, .w = 21, .h = 21 }, 10, 0x000000, 30);
-            s.rounded(.{ .x = knob_x, .y = sw.y + 2, .w = 21, .h = 21 }, 10, WHITE, 255);
+            ui.switchControl(s, sw, on);
             text(s, if (state.prefs_kept) "Your choices are kept after a restart." else "No data disk: choices reset on restart.", p.x + 20, p.y + 361, MUTED);
             const hardware = hardwareButton(s);
-            s.rounded(hardware, 10, if (state.hover == Action.hardware) active_theme.hover else WHITE, 220);
-            ui.icon(s, .controls, hardware.x + 10, hardware.y + 8, 24);
+            panelKey(s, hardware, 10, state.hover == Action.hardware);
+            ui.iconTint(s, .controls, hardware.x + 12, hardware.y + 10, 20, INK);
             text(s, "Control Center", hardware.x + 46, hardware.y + 14, INK);
         },
         .calendar => {
@@ -885,12 +882,12 @@ fn appIcon(app: u32) ui.Icon {
 /// One notification: its app's icon, title, body and time. Long text is
 /// cut to fit the card; nothing is drawn outside it.
 fn paintNote(s: *const Surface, note: *const notes.Note, r: Rect, card: bool) void {
-    if (!card) s.rounded(r, 10, WHITE, 150);
+    if (!card) ui.raised(s, r, 11, WHITE);
     var icons = s.*;
     ui.icon(&icons, appIcon(note.app), r.x + 10, r.y + @divTrunc(r.h - 32, 2), 32);
     var when: []const u8 = "";
     var time_buf: [32]u8 = undefined;
-    if (note.at != 0) when = pulp.calendar.clockText(&time_buf, pulp.calendar.fromEpoch(note.at, pulp.timezone_minutes));
+    if (note.at != 0) when = pulp.calendar.clockText(&time_buf, pulp.calendar.fromEpoch(note.at, pulp.timezoneMinutes()));
     // "5:55:06 AM" -> "5:55 AM": seconds are noise in a list.
     var short_buf: [16]u8 = undefined;
     if (when.len >= 10) {
@@ -900,7 +897,7 @@ fn paintNote(s: *const Surface, note: *const notes.Note, r: Rect, card: bool) vo
     }
     const tw = font.textWidth(when, 1);
     const room = r.w - 54 - 12;
-    text(s, ui.fitting(note.title(), room - tw - 10), r.x + 52, r.y + 12, INK);
+    strongText(s, ui.fitting(note.title(), room - tw - 20), r.x + 52, r.y + 12, INK);
     text(s, when, r.right() - 12 - tw, r.y + 12, MUTED);
     text(s, ui.fitting(note.body(), room), r.x + 52, r.y + 31, MUTED);
 }
@@ -912,16 +909,16 @@ fn paintBanner(s: *const Surface, note: *const notes.Note) void {
     glassRim(s, r, 16);
     paintNote(s, note, .{ .x = r.x, .y = r.y + 4, .w = r.w, .h = r.h - 8 }, true);
 }
-var banner_material: gfx.FrostCache(120_000) = .{};
+var banner_material: gfx.FrostCache(300_000) = .{};
 
 /// The lock screen (M8), drawn over the wallpaper the caller has painted:
 /// the time, who is signed in, and a password field that shows only dots.
 pub fn paintLock(s: *const Surface, state: *const State) void {
     activateTheme(state.palette);
     const full = Rect{ .x = 0, .y = 0, .w = s.width, .h = s.height };
-    s.rounded(full, 0, 0x0A1020, 96);
+    s.rounded(full, 0, 0x08090C, 110);
     if (state.seconds) |seconds| {
-        const date = pulp.calendar.fromEpoch(seconds, pulp.timezone_minutes);
+        const date = pulp.calendar.fromEpoch(seconds, pulp.timezoneMinutes());
         var date_buf: [32]u8 = undefined;
         var time_buf: [32]u8 = undefined;
         const day = pulp.calendar.dateText(&date_buf, date);
@@ -933,19 +930,20 @@ pub fn paintLock(s: *const Surface, state: *const State) void {
     }
     const cx = @divTrunc(s.width, 2);
     const top = @divTrunc(s.height * 55, 100);
-    // Avatar: one accent colour, a darker rim and a soft top reflection.
-    s.circle(cx, top, 44, gfx.lerp(ACCENT, 0x000000, 60));
-    s.circle(cx, top, 42, ACCENT);
-    s.rounded(.{ .x = cx - 26, .y = top - 38, .w = 52, .h = 20 }, 10, 0xFFFFFF, 40);
+    // Avatar: the accent colour, lit from above.
+    const avatar = Rect{ .x = cx - 42, .y = top - 42, .w = 84, .h = 84 };
+    gfx.paintShadow(s, avatar, gfx.SHADOW_PANEL, 42);
+    s.rounded(avatar, 42, FILL, 255);
+    s.edge(avatar, 42, 0, 2, 0xFFFFFF, 130, 10);
     ui.iconTint(s, .sym_user, cx - 26, top - 26, 52, 0xFFFFFF);
     const name = ui.fitting(state.lock.name, 300);
-    font.drawText(s, name, cx - @divTrunc(font.textWidth(name, 1), 2), top + 60, 1, 0xFFFFFF);
+    font.drawText(s, name, cx - @divTrunc(font.textWidth(name, font.styles.title), 2), top + 58, font.styles.title, 0xFFFFFF);
     const field = lockField(s);
-    s.rounded(field, 15, 0xFFFFFF, 64);
-    s.rounded(.{ .x = field.x + 1, .y = field.y + 1, .w = field.w - 2, .h = field.h - 2 }, 14, 0x0A1020, 70);
+    s.rounded(field, 15, 0x0A0B0E, 120);
+    s.edge(field, 15, 0, 1, 0xFFFFFF, 60, 130);
     if (state.lock.typed == 0) {
         const hint = "Enter Password";
-        font.drawText(s, hint, cx - @divTrunc(font.textWidth(hint, 1), 2), field.y + 11, 1, 0xC9D2E0);
+        font.drawText(s, hint, cx - @divTrunc(font.textWidth(hint, 1), 2), field.y + 11, 1, 0xD6D9E0);
     } else {
         const shown: i32 = @intCast(@min(state.lock.typed, 18));
         const start = cx - @divTrunc(shown * 11, 2) + 5;
@@ -953,7 +951,7 @@ pub fn paintLock(s: *const Surface, state: *const State) void {
         while (i < shown) : (i += 1) s.circle(start + i * 11, field.y + 15, 3, 0xFFFFFF);
     }
     const hint = if (state.lock.message.len > 0) state.lock.message else "Press Return to unlock";
-    font.drawText(s, hint, cx - @divTrunc(font.textWidth(hint, 1), 2), field.bottom() + 16, 1, if (state.lock.message.len > 0) 0xFFD0C8 else 0xC9D2E0);
+    font.drawText(s, hint, cx - @divTrunc(font.textWidth(hint, 1), 2), field.bottom() + 16, 1, if (state.lock.message.len > 0) 0xFFD0C8 else 0xD6D9E0);
 }
 pub fn lockField(s: *const Surface) Rect {
     return .{ .x = @divTrunc(s.width, 2) - 110, .y = @divTrunc(s.height * 55, 100) + 86, .w = 220, .h = 30 };
@@ -1035,7 +1033,7 @@ fn paintSpotlight(s: *const Surface, state: *const State, p: Rect) void {
         s.rounded(.{ .x = text_x + font.textWidth(shown, 2) + 2, .y = p.y + 15, .w = 2, .h = 26 }, 1, ACCENT, 255);
     }
     if (spotlight_rows == 0) return;
-    s.rounded(.{ .x = p.x, .y = p.y + FIELD_H, .w = p.w, .h = 1 }, 0, active_theme.muted, 70);
+    s.hairline(p.x, p.y + FIELD_H, p.w, false, INK, 50);
     if (state.results.len == 0) {
         const r = spotlightRow(s, 0);
         text(s, "No results", r.x + 14, r.y + 18, MUTED);
@@ -1045,7 +1043,7 @@ fn paintSpotlight(s: *const Surface, state: *const State, p: Rect) void {
         const r = spotlightRow(s, i);
         const chosen = i == state.selected;
         const hovered = state.hover == Action.result + i;
-        if (chosen) s.rounded(r, 8, ACCENT, 255) else if (hovered) s.rounded(r, 8, active_theme.hover, 200);
+        if (chosen) s.rounded(r, 10, FILL, 255) else if (hovered) s.rounded(r, 10, active_theme.hover, 200);
         const picture = glyphIcon(result.glyph);
         switch (result.glyph) {
             // Symbols take the row's colour; the rest is artwork.
@@ -1053,7 +1051,7 @@ fn paintSpotlight(s: *const Surface, state: *const State, p: Rect) void {
             else => ui.icon(s, picture, r.x + 10, r.y + 7, 30),
         }
         const title_color: u32 = if (chosen) 0xFFFFFF else INK;
-        const sub_color: u32 = if (chosen) 0xE6F0FF else MUTED;
+        const sub_color: u32 = if (chosen) 0xFFE9DE else MUTED;
         const hint: []const u8 = switch (result.kind) {
             .calculation => "",
             .window => "Switch",
@@ -1061,7 +1059,7 @@ fn paintSpotlight(s: *const Surface, state: *const State, p: Rect) void {
         };
         const hint_w = if (chosen and hint.len > 0) font.textWidth(hint, 1) + 16 else 0;
         const width = r.w - 52 - 12 - hint_w;
-        text(s, fitted(&buf, result.title, width, 1), r.x + 52, r.y + 9, title_color);
+        strongText(s, fitted(&buf, result.title, width, font.styles.strong), r.x + 52, r.y + 9, title_color);
         var sub_buf: [64]u8 = undefined;
         text(s, fitted(&sub_buf, result.subtitle, width, 1), r.x + 52, r.y + 26, sub_color);
         if (hint_w > 0) text(s, hint, r.right() - hint_w + 4, r.y + 18, sub_color);

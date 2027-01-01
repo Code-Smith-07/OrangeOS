@@ -35,6 +35,8 @@ pub const Options = struct {
     bar_height: i32 = 0,
     /// The close button asks first (`.close` arrives and the window stays).
     confirms_close: bool = false,
+    /// Dark in every theme, title bar included.
+    dark: bool = false,
     /// The app's menus for the menu bar (proto.MENU_MAX_BYTES format).
     menu: []const u8 = "",
 };
@@ -114,6 +116,7 @@ pub const App = struct {
         if (o.resizable) flags |= F.resizable;
         if (o.bar_height > 0) flags |= F.full_size_content;
         if (o.confirms_close) flags |= F.confirms_close;
+        if (o.dark) flags |= F.dark;
         const win = libpeel.open(.{
             .title = o.title,
             .width = o.width,
@@ -126,6 +129,7 @@ pub const App = struct {
             .bar_height = o.bar_height,
             .app = o.app,
         }) catch pulp.exit(1);
+        _ = ui.setTheme(win.theme);
         const bytes: usize = @intCast(win.stride * win.capacity_h * win.scale * 4);
         const memory = pulp.mapMemory(bytes, .read_write) catch pulp.exit(1);
         var app = App{ .win = win, .staging = @as([*]u32, @ptrCast(memory.ptr))[0 .. bytes / 4] };
@@ -192,6 +196,8 @@ pub const App = struct {
                         return .resized;
                     }
                 },
+                // New colours: everything is drawn again, as after a resize.
+                proto.Op.appearance => if (m.len >= 4 and ui.setTheme(std.mem.readInt(u32, self.msg[0..4], .little))) return .resized,
                 proto.Op.menu_action => if (m.len >= 4) return .{ .menu = std.mem.readInt(u32, self.msg[0..4], .little) },
                 proto.Op.open_file => {
                     const n = @min(m.len, self.path_buf.len);

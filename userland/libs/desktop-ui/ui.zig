@@ -2,21 +2,21 @@
 pub const gfx = @import("gfx");
 pub const Surface = gfx.Surface;
 pub const Rect = gfx.Rect;
-/// Aurora's shared surface/ink palette. Colour is intentional, not a layer of
-/// purple tint on every control. Keep readable content more opaque than chrome.
-pub const Color = struct {
-    pub const canvas: u32 = 0xF7F9FC;
-    pub const paper: u32 = 0xFFFFFF;
-    pub const ink: u32 = 0x253247;
-    pub const muted: u32 = 0x778397;
-    pub const line: u32 = 0xE1E7EF;
-    pub const accent: u32 = 0x397BE8;
-    pub const selection: u32 = 0xE5EEFD;
-};
 const font = @import("typography");
 pub const textWidth = font.textWidth;
+/// Text styles for `label`: size and weight together (typography.zig).
+pub const Text = struct {
+    pub const body = font.body;
+    pub const strong = font.strong;
+    pub const small = font.small;
+    pub const section = font.small_strong;
+    pub const title = font.title;
+    pub const heading = font.heading;
+    pub const large = font.large;
+    pub const menu = font.menu;
+};
 /// In the order tools/iconconv/desktop_icons.py bakes them (it checks).
-pub const Icon = enum { welcome, terminal, clock, about, windows, appearance, files, browser, editor, viewer, calculator, activity, trash, trash_full, folder, document, image_file, brand, chevron_left, chevron_right, chevron_up, close, minimize, maximize, search, wifi, bluetooth, speaker, sun, battery_charging, battery_plain, controls, sidebar_home, sidebar_apps, sidebar_system, sidebar_trash, sidebar_documents, sym_bell, sym_lock, sym_user, sym_display, sym_keyboard, sym_clock, sym_info, sym_eye, sym_pencil, sym_folder_plus, sym_restore, sym_save, sym_image, sym_disk, sym_plus, sym_minus, pointer, cursor_resize_h, cursor_resize_v, cursor_resize_nwse, cursor_resize_nesw };
+pub const Icon = enum { welcome, terminal, clock, about, windows, appearance, files, browser, editor, viewer, calculator, activity, trash, trash_full, folder, document, image_file, brand, chevron_left, chevron_right, chevron_up, close, minimize, maximize, search, wifi, bluetooth, speaker, sun, battery_charging, battery_plain, controls, sidebar_home, sidebar_apps, sidebar_system, sidebar_trash, sidebar_documents, sym_bell, sym_lock, sym_user, sym_display, sym_keyboard, sym_clock, sym_info, sym_eye, sym_pencil, sym_folder_plus, sym_restore, sym_save, sym_image, sym_disk, sym_reload, sym_plus, sym_minus, pointer, cursor_resize_h, cursor_resize_v, cursor_resize_nwse, cursor_resize_nesw };
 pub const Button = struct { id: u32, rect: Rect };
 
 /// The shared toolkit (docs/design/014, M2): one set of measured sizes and
@@ -44,8 +44,8 @@ pub const Metrics = struct {
     /// Table and sidebar rows.
     pub const row_h: i32 = 24;
     /// Corner radii: controls, fields, selection.
-    pub const control_radius: i32 = 6;
-    pub const field_radius: i32 = 6;
+    pub const control_radius: i32 = 8;
+    pub const field_radius: i32 = 7;
     /// Gaps: between toolbar items, and inside content.
     pub const gap: i32 = 8;
     pub const margin: i32 = 16;
@@ -64,53 +64,173 @@ pub const ControlState = struct {
     }
 };
 
-/// Light toolkit colours; one hue (the accent) for selection and focus.
-pub const Tone = struct {
-    pub const toolbar: u32 = 0xF6F6F8;
-    pub const sidebar: u32 = 0xEEEEF1;
-    pub const hairline: u32 = 0xDCDDE1;
-    pub const hover: u32 = 0xE6E7EA;
-    pub const pressed: u32 = 0xD9DADE;
-    pub const field: u32 = 0xFFFFFF;
-    pub const field_rim: u32 = 0xD5D7DC;
-    pub const placeholder: u32 = 0x8D9097;
-    pub const text: u32 = 0x2B2E34;
-    pub const secondary: u32 = 0x6E727A;
-    pub const symbol: u32 = 0x5C6067;
-    pub const disabled: u32 = 0xBABDC2;
-    pub const accent: u32 = 0x0A7AFF;
-    pub const accent_soft: u32 = 0xD9E8FD;
+/// The colours of every app: "Porcelain" (light) and "Graphite" (dark). Two
+/// neutral materials and one accent, a deep orange. Text and symbols keep
+/// their contrast in both (tested below).
+pub const Palette = struct {
+    dark: bool,
+    /// Behind text and lists; behind cards; a card.
+    canvas: u32,
+    base: u32,
+    card: u32,
+    toolbar: u32,
+    sidebar: u32,
+    hairline: u32,
+    hover: u32,
+    pressed: u32,
+    /// A raised key's face, and a groove something slides in.
+    raised: u32,
+    well: u32,
+    field: u32,
+    field_rim: u32,
+    placeholder: u32,
+    text: u32,
+    secondary: u32,
+    symbol: u32,
+    disabled: u32,
+    /// The accent as ink and lines; as a fill under white text; as a tint.
+    accent: u32,
+    accent_fill: u32,
+    accent_soft: u32,
+    good: u32,
+    bad: u32,
 };
-
-/// A borderless toolbar button: a symbol on nothing until hovered, like the
-/// Finder's back and forward buttons.
-pub fn toolbarButton(s: *const Surface, r: Rect, symbol: Icon, st: ControlState) void {
-    const fill: ?u32 = if (!st.enabled) null else if (st.pressed) Tone.pressed else if (st.hover or st.selected) Tone.hover else null;
-    if (fill) |c| s.rounded(r, Metrics.control_radius, c, 255);
-    const size: i32 = 18;
-    iconTint(s, symbol, r.x + @divTrunc(r.w - size, 2), r.y + @divTrunc(r.h - size, 2), size, if (st.enabled) Tone.symbol else Tone.disabled);
+pub const PORCELAIN = Palette{
+    .dark = false,
+    .canvas = 0xFDFDFE,
+    .base = 0xF2F2F5,
+    .card = 0xFFFFFF,
+    .toolbar = 0xFAFAFC,
+    .sidebar = 0xF0F0F3,
+    .hairline = 0xE3E4E8,
+    .hover = 0xE7E8EC,
+    .pressed = 0xDBDCE2,
+    .raised = 0xFFFFFF,
+    .well = 0xE6E7EB,
+    .field = 0xFFFFFF,
+    .field_rim = 0xCFD1D8,
+    .placeholder = 0x767A83,
+    .text = 0x17181C,
+    .secondary = 0x5A5E67,
+    .symbol = 0x3D4047,
+    .disabled = 0xB4B7BE,
+    .accent = 0xC4460A,
+    .accent_fill = 0xC4460A,
+    .accent_soft = 0xFBE3D6,
+    .good = 0x1F8A4C,
+    .bad = 0xB3261E,
+};
+pub const GRAPHITE = Palette{
+    .dark = true,
+    .canvas = 0x1C1D20,
+    .base = 0x17181B,
+    .card = 0x232429,
+    .toolbar = 0x202125,
+    .sidebar = 0x18191C,
+    .hairline = 0x303238,
+    .hover = 0x2A2C31,
+    .pressed = 0x35373E,
+    .raised = 0x34363D,
+    .well = 0x121316,
+    .field = 0x131417,
+    .field_rim = 0x3D4048,
+    .placeholder = 0x8B8E97,
+    .text = 0xF3F3F5,
+    .secondary = 0xA6A9B1,
+    .symbol = 0xD2D4D9,
+    .disabled = 0x55585F,
+    .accent = 0xFF8A45,
+    .accent_fill = 0xC4460A,
+    .accent_soft = 0x4A2A1A,
+    .good = 0x45C47C,
+    .bad = 0xFF7B72,
+};
+/// The palette in use. Peel says which when a window opens and when the
+/// theme changes; an app then paints everything again.
+pub var Tone: Palette = PORCELAIN;
+/// Midnight Aurora is the dark theme.
+pub fn setTheme(theme: u32) bool {
+    const next = if (theme == 2) &GRAPHITE else &PORCELAIN;
+    if (Tone.dark == next.dark) return false;
+    Tone = next.*;
+    return true;
 }
 
-/// A rounded push button with a centred label; `default` is the accent one.
-pub fn pushButton(s: *const Surface, r: Rect, text: []const u8, default: bool, st: ControlState) void {
-    if (default) {
-        s.rounded(r, Metrics.control_radius, if (st.pressed) gfx.lerp(Tone.accent, 0x000000, 40) else Tone.accent, 255);
-        // A faint reflection along the top: light on a glossy surface.
-        s.rounded(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = @divTrunc(r.h, 2) }, Metrics.control_radius - 1, 0xFFFFFF, 26);
+const KEY_SHADOW = gfx.Shadow{ .wide = .{ .blur = 4, .dy = 1, .strength = 34 }, .tight = .{ .blur = 1, .dy = 1, .strength = 26 } };
+/// A surface that stands a little out of what it is on: a soft shadow under
+/// it and light along its edge, strongest at the top.
+pub fn raised(s: *const Surface, r: Rect, radius: i32, fill: u32) void {
+    gfx.paintShadow(s, r, KEY_SHADOW, radius);
+    s.rounded(r, radius, fill, 255);
+    keyEdge(s, r, radius);
+}
+fn keyEdge(s: *const Surface, r: Rect, radius: i32) void {
+    if (Tone.dark) {
+        s.edge(r, radius, 0, 1, 0xFFFFFF, 58, 14);
     } else {
-        s.rounded(r, Metrics.control_radius, Tone.field_rim, 255);
-        s.rounded(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = r.h - 2 }, Metrics.control_radius - 1, if (st.pressed) Tone.pressed else if (st.hover) 0xF7F7F9 else 0xFFFFFF, 255);
+        s.edge(r, radius, 0, 1, 0x1A1C24, 30, 62);
     }
-    const w = textWidth(text, 1);
-    label(s, text, r.x + @divTrunc(r.w - w, 2), r.y + @divTrunc(r.h, 2) - 4, 1, if (!st.enabled) Tone.disabled else if (default) 0xFFFFFF else Tone.text);
+}
+/// The opposite: a groove or field, shaded under its upper lip.
+pub fn sunken(s: *const Surface, r: Rect, radius: i32, fill: u32) void {
+    s.rounded(r, radius, fill, 255);
+    s.edge(r, radius, 0, 1, 0x000000, if (Tone.dark) 120 else 46, if (Tone.dark) 20 else 12);
+}
+/// A card on a `base` background.
+pub fn cardSurface(s: *const Surface, r: Rect) void {
+    raised(s, r, 12, Tone.card);
+}
+/// The chosen row of a sidebar: a raised key.
+pub fn sidebarItem(s: *const Surface, r: Rect, selected: bool, hover: bool, held: bool) void {
+    if (selected) raised(s, r, 8, Tone.raised) else if (held) s.rounded(r, 8, Tone.pressed, 255) else if (hover) s.rounded(r, 8, Tone.hover, 255);
+}
+
+/// A borderless toolbar button: a symbol on nothing until hovered.
+pub fn toolbarButton(s: *const Surface, r: Rect, symbol: Icon, st: ControlState) void {
+    if (st.enabled) {
+        if (st.pressed) sunken(s, r, Metrics.control_radius, Tone.pressed) else if (st.selected) raised(s, r, Metrics.control_radius, Tone.raised) else if (st.hover) s.rounded(r, Metrics.control_radius, Tone.hover, 255);
+    }
+    const size: i32 = 18;
+    iconTint(s, symbol, r.x + @divTrunc(r.w - size, 2), r.y + @divTrunc(r.h - size, 2), size, if (!st.enabled) Tone.disabled else if (st.selected) Tone.accent else Tone.symbol);
+}
+
+/// A push button with a centred label: a raised key, or for the `default`
+/// action one in the accent colour.
+pub fn pushButton(s: *const Surface, r: Rect, str: []const u8, default: bool, st: ControlState) void {
+    const radius = Metrics.control_radius;
+    const face = if (!st.enabled) Tone.base else if (default) Tone.accent_fill else Tone.raised;
+    if (!st.enabled) {
+        s.rounded(r, radius, Tone.hover, 255);
+    } else if (st.pressed) {
+        sunken(s, r, radius, gfx.lerp(face, 0x000000, if (default) 46 else 20));
+    } else {
+        gfx.paintShadow(s, r, KEY_SHADOW, radius);
+        s.rounded(r, radius, if (st.hover) gfx.lerp(face, if (default or Tone.dark) 0xFFFFFF else 0x000000, if (default) 24 else 10) else face, 255);
+        // Coloured keys catch the light on top; plain ones are outlined.
+        if (default) {
+            s.edge(r, radius, 0, 1, 0x000000, 40, 70);
+            s.edge(r, radius, 1, 1, 0xFFFFFF, 92, 0);
+        } else keyEdge(s, r, radius);
+    }
+    const style = if (default) Text.strong else font.menu;
+    label(s, str, r.x + @divTrunc(r.w - textWidth(str, style), 2), r.y + @divTrunc(r.h, 2) - 4, style, if (!st.enabled) Tone.disabled else if (default) 0xFFFFFF else Tone.text);
+}
+
+/// The frame of a text field: sunken, with an accent ring when focused.
+pub fn fieldFrame(s: *const Surface, r: Rect, focused: bool) void {
+    const radius = Metrics.field_radius;
+    if (focused) s.rounded(.{ .x = r.x - 3, .y = r.y - 3, .w = r.w + 6, .h = r.h + 6 }, radius + 3, Tone.accent, 70);
+    s.rounded(r, radius, Tone.field, 255);
+    if (focused) s.edge(r, radius, 0, 2, Tone.accent, 255, 255) else {
+        s.edge(r, radius, 0, 1, Tone.field_rim, 255, 255);
+        s.edge(r, radius, 1, 1, 0x000000, if (Tone.dark) 70 else 16, 0);
+    }
 }
 
 /// A search field: magnifier, text or placeholder, accent rim when focused.
 /// Text that does not fit is cut at the field's edge (never drawn outside).
 pub fn searchField(s: *Surface, r: Rect, text: []const u8, placeholder: []const u8, focused: bool) void {
-    if (focused) s.rounded(.{ .x = r.x - 2, .y = r.y - 2, .w = r.w + 4, .h = r.h + 4 }, Metrics.field_radius + 2, Tone.accent_soft, 255);
-    s.rounded(r, Metrics.field_radius, if (focused) Tone.accent else Tone.field_rim, 255);
-    s.rounded(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = r.h - 2 }, Metrics.field_radius - 1, Tone.field, 255);
+    fieldFrame(s, r, focused);
     iconTint(s, .search, r.x + 6, r.y + @divTrunc(r.h - 14, 2), 14, Tone.secondary);
     const clip = s.clip;
     defer s.setClip(clip);
@@ -123,19 +243,14 @@ pub fn searchField(s: *Surface, r: Rect, text: []const u8, placeholder: []const 
     }
 }
 
-/// A segmented control of `count` equal segments; `selected` is drawn
-/// raised, like the Mac's view switcher.
+/// A segmented control of `count` equal segments: a groove in which one
+/// raised key marks the choice.
 pub fn segmented(s: *const Surface, r: Rect, count: usize, selected: usize, hover: ?usize) void {
-    s.rounded(r, Metrics.control_radius, Tone.hover, 255);
+    sunken(s, r, Metrics.control_radius + 1, Tone.well);
     const w = @divTrunc(r.w, @as(i32, @intCast(@max(1, count))));
     for (0..count) |i| {
-        const seg = Rect{ .x = r.x + @as(i32, @intCast(i)) * w, .y = r.y, .w = w, .h = r.h };
-        if (i == selected) {
-            s.rounded(.{ .x = seg.x + 2, .y = seg.y + 3, .w = seg.w - 4, .h = seg.h - 4 }, Metrics.control_radius - 1, 0x000000, 18);
-            s.rounded(.{ .x = seg.x + 2, .y = seg.y + 2, .w = seg.w - 4, .h = seg.h - 4 }, Metrics.control_radius - 1, 0xFFFFFF, 255);
-        } else if (hover == i) {
-            s.rounded(.{ .x = seg.x + 2, .y = seg.y + 2, .w = seg.w - 4, .h = seg.h - 4 }, Metrics.control_radius - 1, Tone.pressed, 255);
-        }
+        const key = Rect{ .x = r.x + @as(i32, @intCast(i)) * w + 2, .y = r.y + 2, .w = w - 4, .h = r.h - 4 };
+        if (i == selected) raised(s, key, Metrics.control_radius - 1, Tone.raised) else if (hover == i) s.rounded(key, Metrics.control_radius - 1, Tone.pressed, 255);
     }
 }
 
@@ -209,9 +324,7 @@ pub fn TextInput(comptime capacity: usize) type {
 /// when focused. `secure` shows dots (a password). The text scrolls so the
 /// caret stays inside the field and nothing is drawn outside it.
 pub fn textField(s: *Surface, r: Rect, text: []const u8, caret: usize, focused: bool, secure: bool, placeholder: []const u8) void {
-    if (focused) s.rounded(.{ .x = r.x - 2, .y = r.y - 2, .w = r.w + 4, .h = r.h + 4 }, Metrics.field_radius + 2, Tone.accent_soft, 255);
-    s.rounded(r, Metrics.field_radius, if (focused) Tone.accent else Tone.field_rim, 255);
-    s.rounded(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = r.h - 2 }, Metrics.field_radius - 1, Tone.field, 255);
+    fieldFrame(s, r, focused);
     const clip = s.clip;
     defer s.setClip(clip);
     const inner = Rect{ .x = r.x + 7, .y = r.y, .w = r.w - 14, .h = r.h };
@@ -233,14 +346,26 @@ pub fn textField(s: *Surface, r: Rect, text: []const u8, caret: usize, focused: 
     if (focused) s.fill(.{ .x = inner.x - shift + before, .y = r.y + 4, .w = 1, .h = r.h - 8 }, Tone.accent);
 }
 
-/// The measured macOS switch (42 x 25): a solid track and a glossy knob.
+/// A switch (42 x 25): a groove that fills with the accent, and a knob.
 pub fn switchControl(s: *const Surface, r: Rect, on: bool) void {
-    s.rounded(r, @divTrunc(r.h, 2), if (on) Tone.accent else 0xD4D6DB, 255);
-    s.rounded(.{ .x = r.x + 1, .y = r.y + 1, .w = r.w - 2, .h = 6 }, 5, 0xFFFFFF, if (on) 40 else 70);
-    const d = r.h - 4;
-    const x = if (on) r.right() - d - 2 else r.x + 2;
-    s.rounded(.{ .x = x, .y = r.y + 3, .w = d, .h = d }, @divTrunc(d, 2), 0x000000, 30);
-    s.rounded(.{ .x = x, .y = r.y + 2, .w = d, .h = d }, @divTrunc(d, 2), 0xFFFFFF, 255);
+    const radius = @divTrunc(r.h + 1, 2);
+    sunken(s, r, radius, if (on) Tone.accent_fill else if (Tone.dark) 0x3A3D44 else 0xD2D4DA);
+    knob(s, if (on) r.right() - @divTrunc(r.h, 2) - 1 else r.x + @divTrunc(r.h, 2), r.y + @divTrunc(r.h, 2), @divTrunc(r.h - 4, 2), true);
+}
+
+/// A round knob centred on a point: white, lit from above.
+pub fn knob(s: *const Surface, x: i32, y: i32, radius: i32, enabled: bool) void {
+    const r = Rect{ .x = x - radius, .y = y - radius, .w = radius * 2 + 1, .h = radius * 2 + 1 };
+    gfx.paintShadow(s, r, .{ .wide = .{ .blur = 5, .dy = 2, .strength = 62 }, .tight = .{ .blur = 1, .dy = 1, .strength = 40 } }, radius);
+    s.rounded(r, radius + 1, if (enabled) 0xFFFFFF else Tone.disabled, 255);
+    s.edge(r, radius + 1, 0, 1, 0x000000, 22, 60);
+}
+
+/// A slider's or meter's bar, filled to `level` percent.
+pub fn track(s: *const Surface, r: Rect, level: i32, fill: u32) void {
+    sunken(s, r, @divTrunc(r.h + 1, 2), if (Tone.dark) 0x3A3D44 else 0xDADCE1);
+    const w = @divTrunc(r.w * @max(0, @min(100, level)), 100);
+    if (w > 0) s.rounded(.{ .x = r.x, .y = r.y, .w = @max(w, r.h), .h = r.h }, @divTrunc(r.h + 1, 2), fill, 255);
 }
 
 /// A sheet, as on the Mac: the window dims and a panel asks one question
@@ -270,13 +395,13 @@ pub const Sheet = struct {
     }
 
     pub fn paint(self: Sheet, s: *Surface, window_w: i32, window_h: i32, title: []const u8, message: []const u8, labels: []const []const u8, pointer: Pointer, first_id: u32) void {
-        s.rounded(.{ .x = 0, .y = 0, .w = window_w, .h = window_h }, 0, 0x000000, 46);
+        s.rounded(.{ .x = 0, .y = 0, .w = window_w, .h = window_h }, 0, 0x000000, if (Tone.dark) 110 else 54);
         const p = self.panel;
-        s.rounded(.{ .x = p.x - 1, .y = p.y + 3, .w = p.w + 2, .h = p.h + 3 }, 15, 0x000000, 34);
-        s.rounded(p, 14, 0xFFFFFF, 255);
-        label(s, fitting(title, p.w - 40), p.x + 20, p.y + 26, 1, Tone.text);
-        s.fill(.{ .x = p.x + 20, .y = p.y + 44, .w = p.w - 40, .h = 1 }, Tone.hairline);
-        label(s, fitting(message, p.w - 40), p.x + 20, p.y + 58, 1, Tone.secondary);
+        gfx.paintShadow(s, p, gfx.SHADOW_PANEL, 16);
+        s.rounded(p, 16, if (Tone.dark) 0x292B30 else 0xFFFFFF, 255);
+        s.edge(p, 16, 0, 1, if (Tone.dark) 0xFFFFFF else 0x000000, if (Tone.dark) 60 else 24, if (Tone.dark) 16 else 50);
+        label(s, fitting(title, p.w - 40), p.x + 20, p.y + 22, Text.title, Tone.text);
+        label(s, fitting(message, p.w - 40), p.x + 20, p.y + 56, 1, Tone.secondary);
         for (0..self.count) |i| {
             pushButton(s, self.buttons[i], labels[i], i + 1 == self.count, ControlState.of(pointer, first_id + @as(u32, @intCast(i))));
         }
@@ -576,7 +701,9 @@ test "toolkit controls stay inside their rectangles" {
         for (0..@intCast(60 * scale)) |y| for (0..@intCast(120 * scale)) |x| {
             const lx = @divTrunc(@as(i32, @intCast(x)), scale);
             const ly = @divTrunc(@as(i32, @intCast(y)), scale);
-            const inside = (lx >= 10 and lx < 100 and ly >= 10 and ly < 10 + Metrics.search_h) or (lx >= 10 and lx < 70 and ly >= 34 and ly < 59);
+            const inside = (lx >= 10 and lx < 100 and ly >= 10 and ly < 10 + Metrics.search_h) or
+                // The button stands out of the page: its shadow reaches a little further.
+                KEY_SHADOW.extent(.{ .x = 10, .y = 34, .w = 60, .h = Metrics.push_small_h - 2 }).contains(lx, ly);
             if (!inside) try std.testing.expectEqual(@as(u32, 0x123456), pixels[y * @as(usize, @intCast(s.stride)) + x]);
         };
     }
@@ -665,5 +792,35 @@ test "private publication clips rows at 1x and 2x and skips empty damage" {
         };
         publishRegion(&win, &source, .{ .x = 8, .y = 0, .w = 2, .h = 2 });
         try std.testing.expectEqual(@as(usize, 1), win.commits);
+    }
+}
+
+test "text and symbols keep their contrast in both palettes" {
+    const std = @import("std");
+    const Lum = struct {
+        fn of(c: u32) f64 {
+            var out: f64 = 0;
+            for ([_]u5{ 16, 8, 0 }, [_]f64{ 0.2126, 0.7152, 0.0722 }) |shift, weight| {
+                const v = @as(f64, @floatFromInt((c >> shift) & 255)) / 255.0;
+                out += weight * (if (v <= 0.04045) v / 12.92 else std.math.pow(f64, (v + 0.055) / 1.055, 2.4));
+            }
+            return out;
+        }
+        fn ratio(a: u32, b: u32) f64 {
+            const x = of(a);
+            const y = of(b);
+            return (@max(x, y) + 0.05) / (@min(x, y) + 0.05);
+        }
+    };
+    for ([_]Palette{ PORCELAIN, GRAPHITE }) |p| {
+        for ([_]u32{ p.canvas, p.base, p.card, p.toolbar, p.sidebar, p.raised }) |ground| {
+            try std.testing.expect(Lum.ratio(p.text, ground) >= 7);
+            try std.testing.expect(Lum.ratio(p.secondary, ground) >= 4.5);
+            try std.testing.expect(Lum.ratio(p.bad, ground) >= 4.5);
+            try std.testing.expect(Lum.ratio(p.accent, ground) >= 4.3);
+            try std.testing.expect(Lum.ratio(p.good, ground) >= 3);
+        }
+        try std.testing.expect(Lum.ratio(p.placeholder, p.field) >= 4);
+        try std.testing.expect(Lum.ratio(0xFFFFFF, p.accent_fill) >= 4.5);
     }
 }

@@ -55,7 +55,13 @@ def main():
             g.key("esc")
             g.move(700, 650)
             time.sleep(.5)
-            assert contrast(370, 729, 500) > 10, f"{name}: light-theme dock highlight was removed"
+            # The light is one physical row, inside a dark row of the same
+            # thickness: look at it, not at the average of the two.
+            g.scale = 1
+            lit = contrast(740, 1459, 1000)
+            g.scale = 2
+            print(f"{name} dock highlight: {lit:.2f}", flush=True)
+            assert lit > 10, f"{name}: light-theme dock highlight was removed"
         assert "KERNEL PANIC" not in g.log() and "[app fault]" not in g.log()
         print("PASS dark outlines removed; focus, hover and light themes preserved", flush=True)
     finally:

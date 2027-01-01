@@ -347,16 +347,16 @@ fn paint() void {
     const W = app.width();
     const H = app.height();
     const T = ui.Tone;
-    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, 0xFFFFFF);
+    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, T.canvas);
     // Toolbar: the window buttons are at the left; then the document.
     s.fill(.{ .x = 0, .y = 0, .w = W, .h = BAR }, T.toolbar);
-    s.fill(.{ .x = 0, .y = BAR - 1, .w = W, .h = 1 }, T.hairline);
+    s.hairline(0, BAR - 1, W, false, T.hairline, 255);
     const save_rect = saveButton();
     const name_room = save_rect.x - 16 - ui.Metrics.buttons_w;
     var name_buf: [140]u8 = undefined;
     const name = ui.elide(&name_buf, docName(), @max(0, name_room - 70));
-    ui.label(&s, name, ui.Metrics.buttons_w, 22, 1, T.text);
-    if (buf.dirty) ui.label(&s, "Edited", ui.Metrics.buttons_w + ui.textWidth(name, 1) + 10, 22, 1, T.placeholder);
+    ui.label(&s, name, ui.Metrics.buttons_w, 22, ui.Text.strong, T.text);
+    if (buf.dirty) ui.label(&s, "Edited", ui.Metrics.buttons_w + ui.textWidth(name, ui.Text.strong) + 10, 22, 1, T.placeholder);
     var st = ui.ControlState.of(app.pointer, 1);
     st.enabled = locked == null;
     ui.pushButton(&s, save_rect, "Save", buf.dirty and locked == null, st);
@@ -366,7 +366,7 @@ fn paint() void {
     if (locked) |why| {
         ui.icon(&s, .document, @divTrunc(W - 64, 2), area.y + 48, 64);
         const shown = ui.fitting(why, W - 48);
-        ui.label(&s, shown, @divTrunc(W - ui.textWidth(shown, 1), 2), area.y + 132, 1, 0xB05251);
+        ui.label(&s, shown, @divTrunc(W - ui.textWidth(shown, 1), 2), area.y + 132, 1, T.bad);
     } else {
         const rows = visibleLines();
         const cols = visibleCols();
@@ -403,7 +403,7 @@ fn paint() void {
                 const b = @min(sel_to -| left_col, cols + 1);
                 if (b > a) s.fill(.{ .x = PAD_X + @as(i32, @intCast(a)) * CELL_W, .y = y - 4, .w = @as(i32, @intCast(b - a)) * CELL_W, .h = LINE_H }, T.accent_soft);
             };
-            ui.monoLabel(&s, line[0..used], PAD_X, y, 0x2B2E34);
+            ui.monoLabel(&s, line[0..used], PAD_X, y, T.text);
             if (buf.caret >= pos and buf.caret <= end and sheet == .none) {
                 const caret_col = buf.column(buf.caret);
                 if (caret_col >= left_col and caret_col - left_col <= cols)
@@ -416,11 +416,11 @@ fn paint() void {
     s.setClip(.{ .x = 0, .y = 0, .w = W, .h = H });
     // Status bar: where the caret is, or what just happened.
     s.fill(.{ .x = 0, .y = H - STATUS_H, .w = W, .h = STATUS_H }, T.toolbar);
-    s.fill(.{ .x = 0, .y = H - STATUS_H, .w = W, .h = 1 }, T.hairline);
+    s.hairline(0, H - STATUS_H, W, false, T.hairline, 255);
     var text_buf: [96]u8 = undefined;
     const where = std.fmt.bufPrint(&text_buf, "Line {d}, Column {d}  /  {d} characters", .{ buf.lineOf(buf.caret) + 1, buf.column(buf.caret) + 1, buf.len }) catch "";
     const left = if (status_note.len > 0) status_note else if (locked != null) "Read-only" else where;
-    ui.label(&s, ui.fitting(left, W - 32), 16, H - STATUS_H + 9, 1, if (status_note.len > 0 and status_bad) 0xB05251 else T.secondary);
+    ui.label(&s, ui.fitting(left, W - 32), 16, H - STATUS_H + 9, 1, if (status_note.len > 0 and status_bad) T.bad else T.secondary);
 
     if (sheet != .none) {
         const layout = sheetLayout();

@@ -45,8 +45,8 @@ DISPLAY_ARG="${ORANGE_ARM_DISPLAY:-}"
 if [ -z "$DISPLAY_ARG" ]; then
     if [ "$(uname -s)" = Darwin ]; then
         # As the x86 preview (scripts/run-desktop.sh): a sharp full-screen
-        # window on a Retina screen, the guest's 2560x1600 picture scaled
-        # smoothly only if it must be. Peel draws the pointer, so the Mac's
+        # window on a Retina screen, the guest's picture drawn at the
+        # screen's own size (below). Peel draws the pointer, so the Mac's
         # is hidden. QEMU runs from a small app bundle that keeps the
         # entitlement Apple's Hypervisor requires.
         DISPLAY_ARG=cocoa,show-cursor=off,full-screen=on,zoom-to-fit=on,zoom-interpolation=on
@@ -75,7 +75,23 @@ ARGUMENTS
     fi
 fi
 
-echo "run-arm: $ACCEL, $CPU processor model" >&2
+# The computer's time zone, and the picture size its screen shows pixel for
+# pixel in full screen (below the camera on a MacBook), so that nothing is
+# stretched: a stretched picture is a soft one.
+BOOTARGS=""
+offset="$(date +%z)"
+minutes=$(( (1${offset#?} / 100 - 100) * 60 + (1${offset#?} % 100) ))
+case "$offset" in -*) minutes="-$minutes" ;; esac
+zone="$(readlink /etc/localtime 2>/dev/null | sed -n 's|.*/zoneinfo/||p')"
+BOOTARGS="zone=$minutes,$zone"
+if [ -n "${ORANGE_SCREEN:-}" ]; then
+    BOOTARGS="$BOOTARGS screen=$ORANGE_SCREEN"
+elif [ "$(uname -s)" = Darwin ] && [ "${DISPLAY_ARG#cocoa}" != "$DISPLAY_ARG" ]; then
+    size="$(osascript -l JavaScript -e 'ObjC.import("AppKit"); var s = $.NSScreen.mainScreen, k = s.backingScaleFactor; (s.frame.size.width * k) + "x" + ((s.frame.size.height - s.safeAreaInsets.top) * k)' 2>/dev/null || true)"
+    case "$size" in *[!0-9x]* | "") ;; *) BOOTARGS="$BOOTARGS screen=$size" ;; esac
+fi
+
+echo "run-arm: $ACCEL, $CPU processor model, $BOOTARGS" >&2
 set -- \
     -M virt,gic-version=3 -accel "$ACCEL" -cpu "$CPU" \
     -smp "${ORANGE_VM_CPUS:-4}" -m "${ORANGE_VM_MEMORY:-3072}" \
@@ -85,7 +101,7 @@ set -- \
     -device virtio-blk-device,drive=disk0 \
     -netdev user,id=n0 -device virtio-net-device,netdev=n0 \
     -device virtio-keyboard-device -device "$POINTER" $DATA_ARGS \
-    -rtc base=utc,clock=host -kernel "$KERNEL" "$@"
+    -rtc base=utc,clock=host -kernel "$KERNEL" -append "$BOOTARGS" "$@"
 if [ -z "${BRIDGE_DIR:-}" ]; then
     exec "$QEMU" "$@"
 fi

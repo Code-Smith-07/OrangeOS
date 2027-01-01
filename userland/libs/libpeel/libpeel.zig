@@ -28,6 +28,8 @@ pub const Window = struct {
     capacity_h: i32 = 0,
     min_w: i32 = 0,
     min_h: i32 = 0,
+    /// The desktop's theme when the window opened (proto.DisplayInfo.theme).
+    theme: u32 = 0,
 
     /// Take a configure message: true when the size changed and the client
     /// must re-lay out, redraw everything, and then call ackResize().
@@ -91,26 +93,6 @@ pub const Window = struct {
 
     pub fn clear(self: *const Window, color: u32) void {
         self.fill(0, 0, self.width, self.height, color);
-    }
-
-    pub fn rounded(self: *const Window, x: i32, y: i32, w: i32, h: i32, radius: i32, color: u32) void {
-        const sc = self.scale;
-        const rad = @max(0, @min(radius, @divTrunc(@min(w, h), 2))) * sc;
-        var yy = @max(0, y) * sc;
-        while (yy < @min(y + h, self.height) * sc) : (yy += 1) {
-            var xx = @max(0, x) * sc;
-            while (xx < @min(x + w, self.width) * sc) : (xx += 1) {
-                const dx = @max(@max(x * sc + rad - xx - 1, xx - ((x + w) * sc - rad)), 0);
-                const dy = @max(@max(y * sc + rad - yy - 1, yy - ((y + h) * sc - rad)), 0);
-                const d = dx * dx + dy * dy;
-                if (d > rad * rad) continue;
-                const alpha: u32 = if (rad > 0) @intCast(@min(255, @divTrunc((rad * rad - d) * 255, @max(1, 2 * rad)))) else 255;
-                const bg = self.getPhysical(xx, yy);
-                var mixed: u32 = 0;
-                inline for (.{ 0, 8, 16 }) |shift| mixed |= (((bg >> shift & 255) * (255 - alpha) + (color >> shift & 255) * alpha) / 255) << shift;
-                self.putPhysical(xx, yy, mixed);
-            }
-        }
     }
 
     /// Ask Peel to open a file with the app that handles it.
@@ -258,8 +240,8 @@ pub fn open(o: Options) Error!Window {
     if (resizable) {
         cap_w = @max(w, @as(i32, @intCast(@min(info.max_width, 2000))));
         cap_h = @max(h, @as(i32, @intCast(@min(info.max_height, 2000))));
-        // The kernel caps one shared buffer at 16 MiB.
-        while (@as(i64, cap_w) * cap_h * 4 * scale * scale > 16 * 1024 * 1024) cap_h -= 8;
+        // The kernel caps one shared buffer at 32 MiB.
+        while (@as(i64, cap_w) * cap_h * 4 * scale * scale > 32 * 1024 * 1024) cap_h -= 8;
         w = @min(w, cap_w);
         h = @min(h, cap_h);
     }
@@ -318,6 +300,7 @@ pub fn open(o: Options) Error!Window {
         .reply = reply,
         .capacity_w = cap_w,
         .capacity_h = cap_h,
+        .theme = info.theme,
         .min_w = if (resizable) @max(1, @min(o.min_w, w)) else w,
         .min_h = if (resizable) @max(1, @min(o.min_h, h)) else h,
     };

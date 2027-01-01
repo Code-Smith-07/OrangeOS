@@ -13,7 +13,6 @@ const K = appkit.K;
 
 const BAR: i32 = ui.Metrics.toolbar_h;
 const STATUS_H: i32 = 26;
-const CANVAS: u32 = 0xE9EBEF;
 const ZOOMS = [_]u32{ 10, 25, 50, 75, 100, 150, 200, 300, 400, 800 };
 
 var app: appkit.App = undefined;
@@ -187,27 +186,27 @@ fn paint() void {
     const H = app.height();
     const T = ui.Tone;
     const c = canvas();
-    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, CANVAS);
+    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, T.base);
     if (picture) |*p| {
         const size = shownSize();
         const dest = ui.Rect{ .x = c.x + @divTrunc(c.w - size[0], 2) + pan_x, .y = c.y + @divTrunc(c.h - size[1], 2) + pan_y, .w = size[0], .h = size[1] };
         s.setClip(c);
         // A soft shadow under the picture, then the picture.
-        s.rounded(.{ .x = dest.x - 1, .y = dest.y + 2, .w = dest.w + 2, .h = dest.h + 2 }, 2, 0x000000, 30);
+        ui.gfx.paintShadow(&s, dest, ui.gfx.SHADOW_BACK, 1);
         appkit.drawImage(&s, &p.img, dest);
         s.setClip(.{ .x = 0, .y = 0, .w = W, .h = H });
     } else {
         ui.icon(&s, .viewer, @divTrunc(W - 72, 2), c.y + @max(16, @divTrunc(c.h - 150, 2)), 72);
         const text = if (problem.len > 0) problem else "Open a picture from Files to see it here.";
         const shown = ui.fitting(text, W - 48);
-        ui.label(&s, shown, @divTrunc(W - ui.textWidth(shown, 1), 2), c.y + @max(16, @divTrunc(c.h - 150, 2)) + 96, 1, if (problem.len > 0) 0xB05251 else T.secondary);
+        ui.label(&s, shown, @divTrunc(W - ui.textWidth(shown, 1), 2), c.y + @max(16, @divTrunc(c.h - 150, 2)) + 96, 1, if (problem.len > 0) T.bad else T.secondary);
     }
     // Toolbar: the name at the left (after the window buttons), zoom at the right.
     s.fill(.{ .x = 0, .y = 0, .w = W, .h = BAR }, T.toolbar);
-    s.fill(.{ .x = 0, .y = BAR - 1, .w = W, .h = 1 }, T.hairline);
+    s.hairline(0, BAR - 1, W, false, T.hairline, 255);
     const name = if (path_len == 0) "Image Viewer" else appkit.basename(path());
     var name_buf: [140]u8 = undefined;
-    ui.label(&s, ui.elide(&name_buf, name, toolButton(0).x - 16 - ui.Metrics.buttons_w), ui.Metrics.buttons_w, 22, 1, T.text);
+    ui.label(&s, ui.elide(&name_buf, name, toolButton(0).x - 16 - ui.Metrics.buttons_w), ui.Metrics.buttons_w, 22, ui.Text.strong, T.text);
     const icons = [3]ui.Icon{ .sym_minus, .sym_plus, .sym_image };
     for (0..3) |i| {
         var st = ui.ControlState.of(app.pointer, @intCast(i + 1));
@@ -216,7 +215,7 @@ fn paint() void {
         ui.toolbarButton(&s, toolButton(i), icons[i], st);
     }
     s.fill(.{ .x = 0, .y = H - STATUS_H, .w = W, .h = STATUS_H }, T.toolbar);
-    s.fill(.{ .x = 0, .y = H - STATUS_H, .w = W, .h = 1 }, T.hairline);
+    s.hairline(0, H - STATUS_H, W, false, T.hairline, 255);
     if (picture) |*p| {
         var buf: [96]u8 = undefined;
         var of_buf: [24]u8 = undefined;

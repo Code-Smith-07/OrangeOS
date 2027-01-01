@@ -15,6 +15,7 @@ const libpeel = @import("libpeel");
 const proto = libpeel.proto;
 const gfx = @import("gfx");
 const ui = @import("ui");
+const appkit = @import("appkit");
 const font = @import("font.zig");
 const desktop = @import("desktop.zig");
 const pointer = @import("pointer.zig");
@@ -37,7 +38,6 @@ const ORANGE: Color = 0xFF8C1A;
 
 // The measured macOS title bar (docs/design/014); see frame.zig.
 const TITLE_H: i32 = frame.TITLE_H;
-const SHADOW: i32 = 16;
 
 // ── Windows ─────────────────────────────────────────────────────────────────
 
@@ -105,6 +105,8 @@ const Window = struct {
     /// shortcuts). Only pure pointer motion may be dropped.
     backlog: [32]proto.Input = undefined,
     backlog_len: usize = 0,
+    /// Dark in every theme: its title bar too.
+    dark: bool = false,
     /// The button mask last sent or queued, to tell motion from clicks.
     sent_buttons: u8 = 0,
 
@@ -148,15 +150,10 @@ const Window = struct {
     /// The area the compositor must repaint for this window: its frame plus
     /// the shadow that falls outside it (and, while it moves, its path).
     fn damageRect(self: *const Window) Rect {
-        const r = Rect{
-            .x = self.rect.x - SHADOW,
-            .y = self.rect.y - SHADOW,
-            .w = self.rect.w + SHADOW * 2,
-            .h = self.rect.h + SHADOW * 2 + 8,
-        };
+        const r = gfx.windowShadowExtent(self.rect);
         const a = self.anim orelse return r;
         var u = r;
-        for ([_]Rect{ a.from, a.to }) |m| u = Rect.unionWith(u, .{ .x = m.x - SHADOW, .y = m.y - SHADOW, .w = m.w + SHADOW * 2, .h = m.h + SHADOW * 2 + 8 });
+        for ([_]Rect{ a.from, a.to }) |m| u = Rect.unionWith(u, gfx.windowShadowExtent(m));
         return u;
     }
 };
@@ -304,9 +301,9 @@ const spotlight = desktop.spotlight;
 const keymap = @import("keymap");
 var wallpapers: [desktop.THEME_NAMES.len]?gfx.Surface = [_]?gfx.Surface{null} ** desktop.THEME_NAMES.len;
 const WALLPAPER_PATHS = [_][]const u8{
-    "/share/wallpapers/coastal-glass.bmp",
-    "/share/wallpapers/citrus-atelier.bmp",
-    "/share/wallpapers/midnight-aurora.bmp",
+    "/share/wallpapers/coastal-glass.png",
+    "/share/wallpapers/citrus-atelier.png",
+    "/share/wallpapers/midnight-aurora.png",
 };
 var pending_apps: [desktop.APP_COUNT]i64 = [_]i64{-1} ** desktop.APP_COUNT;
 /// A document waiting for the app Peel started for it: handed over when
@@ -337,8 +334,8 @@ fn appIndex(title: []const u8) usize {
     if (@import("std").mem.eql(u8, title, "Files")) return 4;
     if (@import("std").mem.eql(u8, title, "Trash")) return 5;
     if (@import("std").mem.eql(u8, title, "Orange Browser")) return 7;
-    if (title.len >= 7 and @import("std").mem.eql(u8, title[0..7], "Squeeze")) return 1;
-    if (@import("std").mem.eql(u8, title, "clock")) return 2;
+    if (@import("std").mem.eql(u8, title, "Terminal")) return 1;
+    if (@import("std").mem.eql(u8, title, "Clock")) return 2;
     if (title.len >= 5 and @import("std").mem.eql(u8, title[0..5], "About")) return 3;
     return 0;
 }
@@ -483,7 +480,7 @@ fn openDocument(path: []const u8) void {
         shell.notice = "That item is no longer there.";
         return;
     };
-    const app: usize = if (st.isDir()) proto.App.files else if (hasExtension(path, &.{ ".png", ".bmp", ".ppm" })) proto.App.viewer else proto.App.editor;
+    const app: usize = if (st.isDir()) proto.App.files else if (hasExtension(path, &.{ ".png", ".png", ".ppm" })) proto.App.viewer else proto.App.editor;
     pulp.print("desktop: open {s} with {s}\n", .{ path, desktop.APP_NAMES[app] });
     if (app == proto.App.files) {
         // One Files window: show the folder in it when it is already open.
@@ -748,7 +745,8 @@ fn shellAction(action: u16) void {
         },
         desktop.Action.wallpaper...desktop.Action.wallpaper + 2 => {
             shell.palette = action - desktop.Action.wallpaper;
-            for (0..window_count) |i| if (windows[i].panel) sendAppearance(i);
+            prepareWallpaper(shell.palette);
+            for (0..window_count) |i| if (windows[i].reply_port >= 0) sendAppearance(i);
             shell.popup = .settings;
             pulp.print("desktop: theme {d} {s}\n", .{ shell.palette, desktop.THEME_NAMES[shell.palette] });
             savePreferences();
@@ -873,32 +871,34 @@ fn buildWallpaper(index: usize) void {
     }
 }
 
+/// Read a wallpaper picture (PNG, any size) and keep its pixels: the screen's
+/// copy and the theme thumbnails are made from them.
 fn loadWallpaperSource(index: usize) void {
-    const handle = pulp.shmCreate("", desktop.WALLPAPER_BYTES) catch return;
-    const mapped = pulp.shmMap(handle, true) catch {
-        pulp.handleClose(handle);
+    var picture = appkit.Picture.load(WALLPAPER_PATHS[index], 0) catch |e| {
+        pulp.print("desktop: wallpaper {d} unavailable: {s}\n", .{ index, @errorName(e) });
         return;
     };
-    const fd = pulp.open(WALLPAPER_PATHS[index]) catch {
-        pulp.handleClose(handle);
-        return;
-    };
-    defer pulp.close(fd);
-    var done: usize = 0;
-    while (done < desktop.WALLPAPER_BYTES) {
-        // The current read syscall caps a single validated user buffer at 4 KiB.
-        const n = pulp.read(@intCast(fd), mapped[done..@min(done + 4096, desktop.WALLPAPER_BYTES)]) catch break;
-        if (n == 0) break;
-        done += n;
-    }
-    if (done != desktop.WALLPAPER_BYTES or !desktop.installWallpaperSource(index, mapped[0..done])) {
-        pulp.print("desktop: wallpaper resource {d} unavailable\n", .{index});
-        pulp.handleClose(handle);
-        return;
-    }
-    // Keep this private SHM mapped: thumbnail paints sample it after boot.
-    pulp.print("desktop: wallpaper resource {d} loaded\n", .{index});
+    defer picture.unload(); // also the file and the decoder's working memory
+    const memory = pulp.mapMemory(picture.img.pixels.len * 4, .read_write) catch return;
+    const pixels = @as([*]u32, @ptrCast(memory.ptr))[0..picture.img.pixels.len];
+    @memcpy(pixels, picture.img.pixels);
+    var kept = picture.img;
+    kept.pixels = pixels;
+    desktop.installWallpaper(index, kept);
+    pulp.print("desktop: wallpaper {d} loaded, {d}x{d}\n", .{ index, kept.width, kept.height });
 }
+
+/// The wallpaper of theme `index`, ready at the screen's own resolution.
+fn prepareWallpaper(index: usize) void {
+    if (wallpaper_tried[index]) return;
+    wallpaper_tried[index] = true;
+    loadWallpaperSource(index);
+    const h = pulp.shmCreate("", @as(usize, @intCast(screen.stride * screen.height * screen.scale)) * 4) catch return;
+    const pixels = pulp.shmMap(h, true) catch return pulp.handleClose(h);
+    wallpapers[index] = .{ .pixels = @ptrCast(@alignCast(pixels)), .width = screen.width, .height = screen.height, .stride = screen.stride, .scale = screen.scale };
+    buildWallpaper(index);
+}
+var wallpaper_tried = [_]bool{false} ** desktop.THEME_NAMES.len;
 
 fn paintWallpaper(clip: Rect) void {
     const full = Rect{ .x = 0, .y = 0, .w = screen.width, .h = screen.height };
@@ -971,30 +971,28 @@ fn paintWindowNow(w: *const Window, active: bool, clip: Rect) void {
     screen.setClip(clip);
     gfx.windowShadow(&screen, w.rect, active);
     if (w.panel) {
-        screen.frost(w.rect, 13, 0, 0);
-        if (w.pixels) |src| window_body.paintPanel(&screen, w.rect, src);
+        screen.frost(w.rect, frame.RADIUS + 4, 0, 0);
+        if (w.pixels) |src| window_body.paintPanel(&screen, w.rect, src, frame.RADIUS + 4);
+        windowEdge(w.rect, frame.RADIUS + 4, desktop.themeColors(shell.palette).dark);
         return;
     }
-    const theme = desktop.themeColors(shell.palette);
-    const radius = w.style.radius();
+    var theme = desktop.themeColors(shell.palette);
+    if (w.dark) theme = desktop.darkFrame(theme);
+    const radius = frame.RADIUS;
     if (!w.style.full_size) {
-        // Diffuse the actual underlying desktop before painting opaque content.
-        // Limit title writes to the title while rounding the full frame's top edge.
-        screen.setClip(Rect.intersect(clip, w.titleBar()));
-        screen.frostTop(w.titleBar(), radius, if (active) theme.frame else theme.frame_inactive, if (active) 238 else 221);
-        if (w.pixels == null) {
-            screen.setClip(Rect.intersect(clip, .{ .x = w.rect.x, .y = w.rect.y + TITLE_H, .w = w.rect.w, .h = w.rect.h - TITLE_H }));
-            screen.rounded(w.rect, radius, theme.surface, 255);
-        }
+        // The title bar is the same solid material as the window's content,
+        // with only a hairline between them.
+        const face = if (active) theme.frame else theme.frame_inactive;
+        screen.setClip(Rect.intersect(clip, .{ .x = w.rect.x, .y = w.rect.y, .w = w.rect.w, .h = if (w.pixels == null) w.rect.h else TITLE_H }));
+        screen.rounded(w.rect, radius, face, 255);
         screen.setClip(clip);
-        if (theme.edge_highlights) screen.rounded(.{ .x = w.rect.x + radius + 1, .y = w.rect.y, .w = w.rect.w - radius * 2 - 2, .h = 1 }, 0, theme.rim, 120);
-        screen.rounded(.{ .x = w.rect.x + 1, .y = w.rect.y + TITLE_H - 1, .w = w.rect.w - 2, .h = 1 }, 0, theme.muted, 38);
+        screen.hairline(w.rect.x, w.rect.y + TITLE_H - 1, w.rect.w, false, theme.ink, 34);
         // The title, centred; cut to fit between the buttons and the edge.
         const room = w.rect.w - 2 * (frame.BUTTON_X_TITLE + frame.BUTTON_PITCH * 3 + 8);
         var len = w.title_len;
-        while (len > 0 and font.textWidth(w.title()[0..len], 1) > room) len -= 1;
+        while (len > 0 and font.textWidth(w.title()[0..len], font.styles.strong) > room) len -= 1;
         const title = w.title()[0..len];
-        font.drawText(&screen, title, w.rect.x + @divTrunc(w.rect.w - font.textWidth(title, 1), 2), w.rect.y + 10, 1, if (active) theme.frame_text else theme.muted);
+        font.drawText(&screen, title, w.rect.x + @divTrunc(w.rect.w - font.textWidth(title, font.styles.strong), 2), w.rect.y + 10, font.styles.strong, if (active) theme.frame_text else theme.muted);
     }
 
     // Client content: copy the client's buffer into place. Peel never draws
@@ -1006,6 +1004,8 @@ fn paintWindowNow(w: *const Window, active: bool, clip: Rect) void {
         font.drawText(&screen, "waiting for a client...", w.rect.x + 12, w.rect.y + TITLE_H + 14, 1, theme.muted);
     }
 
+    windowEdge(w.rect, radius, theme.dark);
+
     // Window buttons last: in a full-size window they sit on the client's bar.
     const colors = [_]u32{ 0xFF5F57, 0xFEBC2E, 0x28C840 };
     const group_hot = dragging == null and resizing == null and w.style.buttonGroup(w.rect).contains(cursor_x, cursor_y);
@@ -1013,16 +1013,30 @@ fn paintWindowNow(w: *const Window, active: bool, clip: Rect) void {
         if (i == 0 and !w.closable) continue;
         if (i == 2 and !w.zoomable()) continue;
         const c = w.control(@intCast(i));
-        const cx = c.x + @divTrunc(frame.BUTTON_FRAME, 2);
-        const cy = c.y + 8;
-        const fill = if (active or group_hot) colors[i] else gfx.lerp(theme.frame_inactive, theme.muted, 65);
-        // A darker rim of the same colour, like the Mac's, keeps the circle
-        // crisp on a light bar.
-        screen.circle(cx, cy, @divTrunc(frame.BUTTON_D, 2), gfx.lerp(fill, 0x000000, 28));
-        screen.circle(cx, cy, @divTrunc(frame.BUTTON_D, 2) - 1, fill);
-        // Hovering the group shows all three symbols, as on the Mac.
-        if (group_hot) ui.iconTint(&screen, ([_]ui.Icon{ .close, .minimize, .maximize })[i], cx - 5, cy - 5, 10, gfx.lerp(fill, 0x000000, 150));
+        const lens = Rect{ .x = c.x + 1, .y = c.y + 2, .w = frame.BUTTON_D, .h = frame.BUTTON_D };
+        const r = @divTrunc(frame.BUTTON_D, 2);
+        const fill = if (active or group_hot) colors[i] else gfx.lerp(theme.frame_inactive, theme.muted, 78);
+        // A small glass lens: one colour, a darker rim, light on its top.
+        screen.rounded(lens, r, fill, 255);
+        screen.edge(lens, r, 0, 1, 0x000000, 34, 62);
+        if (active or group_hot) screen.edge(lens, r, 1, 1, 0xFFFFFF, 120, 0);
+        // Hovering the group shows all three symbols.
+        if (group_hot) ui.iconTint(&screen, ([_]ui.Icon{ .close, .minimize, .maximize })[i], lens.x + 1, lens.y + 1, 10, gfx.lerp(fill, 0x000000, 165));
     }
+}
+
+/// The finest line there is, all round a window: a dark one that separates
+/// it from what is behind, and inside it light that is strongest on top.
+fn windowEdge(r: Rect, radius: i32, dark: bool) void {
+    screen.edge(r, radius, 0, 1, 0x000000, if (dark) 150 else 34, if (dark) 190 else 58);
+    if (!dark) {
+        // Light from above catches the top edge only; down the sides it
+        // would draw a white line beside dark content.
+        const clip = screen.clip;
+        defer screen.setClip(clip);
+        screen.setClip(Rect.intersect(clip, .{ .x = r.x, .y = r.y, .w = r.w, .h = frame.RADIUS }));
+        screen.edge(r, radius, 1, 1, 0xFFFFFF, 230, 230);
+    } else screen.edge(r, radius, 1, 1, 0xFFFFFF, 34, 14);
 }
 
 /// Repaint everything intersecting `area`, back to front.
@@ -1037,7 +1051,10 @@ fn expandedDamage(area: Rect, retained_calendar: bool) Rect {
     while (true) {
         const before = clip;
         for (windows[0..window_count]) |*w| {
-            if (w.visible) clip = gfx.expandForGlass(clip, if (w.panel) w.rect else w.titleBar());
+            if (w.visible) {
+                // Only panels are glass; other windows are solid.
+                if (w.panel) clip = gfx.expandForGlass(clip, w.rect);
+            }
         }
         var state = shell;
         if (retained_calendar) state.popup = .none;
@@ -1247,8 +1264,12 @@ fn handleCreateWindow(payload: []const u8) void {
     const size = style.frameSize(w, h);
     const frame_w = if (is_panel) w else size[0];
     const frame_h = if (is_panel) h else size[1];
+    // Apps say where they like to open on a 1280 x 800 desktop; on a larger
+    // one that whole arrangement is centred.
+    const open_x = @max(0, req.x) + @max(0, @divTrunc(screen.width - 1280, 2));
+    const open_y = @max(0, req.y) + @max(0, @divTrunc(screen.height - 800, 2));
     const idx = addWindow(
-        .{ .x = if (is_panel) screen.width - w - 12 else @max(0, @min(req.x, screen.width - frame_w)), .y = if (is_panel) desktop.BAR_H + 8 else @max(desktop.BAR_H + 10, @min(req.y, screen.height - desktop.DOCK_H - 30 - frame_h)), .w = frame_w, .h = frame_h },
+        .{ .x = if (is_panel) screen.width - w - 12 else @max(0, @min(open_x, screen.width - frame_w)), .y = if (is_panel) desktop.BAR_H + 8 else @max(desktop.BAR_H + 10, @min(open_y, screen.height - desktop.DOCK_H - 30 - frame_h)), .w = frame_w, .h = frame_h },
         req.title[0..title_len],
         ACCENTS[window_count % ACCENTS.len],
     ) orelse {
@@ -1272,6 +1293,7 @@ fn handleCreateWindow(payload: []const u8) void {
     windows[idx].reply_port = reply;
     windows[idx].buffer_handle = shm;
     windows[idx].owner_pid = req.pid;
+    windows[idx].dark = req.flags & proto.WindowFlags.dark != 0;
     windows[idx].closable = req.flags & proto.WindowFlags.closable != 0;
     windows[idx].panel = is_panel;
     windows[idx].app = if (req.app != 0 and req.app < desktop.APP_COUNT) req.app else @intCast(appIndex(windows[idx].title()));
@@ -1531,7 +1553,7 @@ fn pumpClients() void {
                 const reply = pulp.portConnect(proto.replyPortName(&name_buf, pid)) catch continue;
                 // A window can be dragged as large as the area below the menu
                 // bar, so that is what a resizable client allocates.
-                const info = proto.DisplayInfo{ .scale = @intCast(screen.scale), .max_width = @intCast(screen.width - frame.BORDER * 2), .max_height = @intCast(screen.height - desktop.BAR_H - frame.BORDER) };
+                const info = proto.DisplayInfo{ .scale = @intCast(screen.scale), .max_width = @intCast(screen.width - frame.BORDER * 2), .max_height = @intCast(screen.height - desktop.BAR_H - frame.BORDER), .theme = @intCast(shell.palette) };
                 _ = pulp.portSend(reply, proto.Op.display_info_reply, @import("std").mem.asBytes(&info)) catch {};
                 pulp.handleClose(reply);
             },
@@ -1712,7 +1734,8 @@ fn setPreference(key: u32, value: u32) void {
     switch (key) {
         proto.Pref.theme => if (value < desktop.THEME_NAMES.len) {
             shell.palette = value;
-            for (0..window_count) |i| if (windows[i].panel) sendAppearance(i);
+            prepareWallpaper(shell.palette);
+            for (0..window_count) |i| if (windows[i].reply_port >= 0) sendAppearance(i);
             pulp.print("desktop: theme {d} {s}\n", .{ shell.palette, desktop.THEME_NAMES[shell.palette] });
             savePreferences();
             desktop.invalidateCalendar();
@@ -2442,21 +2465,8 @@ export fn _start() callconv(.c) noreturn {
     // has exactly one thing to wait on.
     pulp.inputBind(server_port);
 
-    // Publish the port before building the wallpapers: Seed starts apps in
+    // Publish the port before building the wallpaper: Seed starts apps in
     // parallel and they must be able to queue their window requests now.
-    // Three native-resolution caches cost 48 MiB at 2560x1600, within the
-    // 3 GiB desktop baseline. A failed allocation uses the procedural path.
-    // Build once at startup so a theme click never stalls input for a render.
-    for (0..wallpapers.len) |i| {
-        loadWallpaperSource(i);
-        if (pulp.shmCreate("", back_bytes)) |h| {
-            if (pulp.shmMap(h, true)) |pixels| {
-                wallpapers[i] = .{ .pixels = @ptrCast(@alignCast(pixels)), .width = screen.width, .height = screen.height, .stride = screen.stride, .scale = screen.scale };
-                buildWallpaper(i);
-            } else |_| pulp.handleClose(h);
-        } else |_| {}
-    }
-
     // Optional, one-time storage; allocation failure preserves normal drawing.
     if (pulp.shmCreate("", back_bytes)) |h| {
         if (pulp.shmMap(h, true)) |pixels| {
@@ -2482,6 +2492,10 @@ export fn _start() callconv(.c) noreturn {
         pulp.puts("desktop: locked (start-up)\n");
     }
 
+    // This theme's wallpaper now; the others while nothing is happening, so
+    // choosing a theme does not wait for one.
+    prepareWallpaper(shell.palette);
+
     // First frame: everything.
     const full = Rect{ .x = 0, .y = 0, .w = screen.width, .h = screen.height };
     composite(full);
@@ -2492,6 +2506,7 @@ export fn _start() callconv(.c) noreturn {
     presented_cursor_y = cursor_y;
     clearDamage();
 
+    const started_ms = pulp.uptimeMs();
     var events: [64]pulp.InputEvent = undefined;
     var last_host_poll: u64 = 0;
     while (true) {
@@ -2517,9 +2532,14 @@ export fn _start() callconv(.c) noreturn {
                 if (pulp.desktop_profile) pulp.print("desktop: host indicators {s}\n", .{@tagName(host.connection)});
             }
         }
+        // The other themes' wallpapers, one at a time once the desktop is up.
+        if (host_now -| started_ms > 4000) for (0..wallpapers.len) |i| if (!wallpaper_tried[i] and dragging == null) {
+            prepareWallpaper(i);
+            break;
+        };
         const seconds = pulp.wallTime();
         if (seconds != shell.seconds) {
-            if (shell.seconds == null and seconds != null) pulp.print("desktop: wall clock UTC {d}, offset {d} minutes\n", .{ seconds.?, pulp.timezone_minutes });
+            if (shell.seconds == null and seconds != null) pulp.print("desktop: wall clock UTC {d}, offset {d} minutes\n", .{ seconds.?, pulp.timezoneMinutes() });
             if (shell.popup == .calendar and (seconds == null or shell.seconds == null or seconds.? / 60 != shell.seconds.? / 60))
                 calendar_damage.add(desktop.popupRect(&screen, .calendar));
             const minute_changed = seconds == null or shell.seconds == null or seconds.? / 60 != shell.seconds.? / 60;

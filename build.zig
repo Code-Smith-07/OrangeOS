@@ -396,6 +396,7 @@ pub fn build(b: *std.Build) void {
         .musl_lib = musl_lib,
         .pulp = pulp_mod,
         .libpeel = libpeel_mod,
+        .ui = ui_mod,
         .arch_flags = &.{ "-mno-red-zone", "-mno-avx" },
         .red_zone = false,
         .linker_script = "userland/libs/musl-orange/program.ld",
@@ -729,6 +730,7 @@ pub fn build(b: *std.Build) void {
         .musl_lib = arm_musl_lib,
         .pulp = arm_pulp_mod,
         .libpeel = arm_libpeel_mod,
+        .ui = arm_ui_mod,
         .arch_flags = &.{},
         .red_zone = null,
         .linker_script = "userland/libs/musl-orange/program-aarch64.ld",
@@ -809,6 +811,8 @@ const CxxTarget = struct {
     musl_lib: *std.Build.Step.Compile,
     pulp: *std.Build.Module,
     libpeel: *std.Build.Module,
+    /// The shared look, for the browser's own toolbar.
+    ui: *std.Build.Module,
     /// Code-generation flags for this processor only.
     arch_flags: []const []const u8,
     red_zone: ?bool,
@@ -997,6 +1001,7 @@ fn addCxxAndBrowser(b: *std.Build, t: CxxTarget) void {
         });
         peel_c_mod.addImport("pulp", t.pulp);
         peel_c_mod.addImport("libpeel", t.libpeel);
+        peel_c_mod.addImport("ui", t.ui);
         const peel_c = b.addLibrary(.{ .linkage = .static, .name = "peel-c", .root_module = peel_c_mod });
         const wpe_programs = [_]WpeProbe{
             .{ .name = "glib-probe", .sources = &.{"userland/bin/glib-probe/probe.c"}, .cxx = false, .libs = &.{

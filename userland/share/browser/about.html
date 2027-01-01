@@ -3,14 +3,19 @@
 <head>
 <meta charset="utf-8">
 <title>About Orange Browser</title>
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="orange.css">
 <style>
-  body { margin: 0; padding: 32px 48px; font: 16px/1.5 "Inter", sans-serif; color: #26313e; }
+  article { margin: 28px 40px 40px; padding: 26px 30px; line-height: 1.55; background: var(--card); border-radius: 16px;
+            box-shadow: 0 0 0 1px var(--edge), inset 0 1px 0 var(--lit), 0 1px 2px var(--shade), 0 5px 12px var(--shade); }
   h1 { font-size: 28px; margin: 0 0 12px; }
-  li { margin: 4px 0; }
-  code { font-family: "JetBrains Mono", monospace; background: #f2f4f7; padding: 1px 5px; border-radius: 4px; }
+  ul { padding-left: 20px; }
+  li { margin: 6px 0; }
+  code { font-family: "JetBrains Mono", monospace; font-size: 14px; background: var(--base); padding: 1px 6px; border-radius: 6px; }
 </style>
 </head>
 <body>
+<article>
 <h1>About Orange Browser</h1>
 <p>Orange Browser is WPE WebKit 2.54 built for OrangeOS: WebKit's engine, JavaScriptCore,
 libsoup and OpenSSL, running in OrangeOS processes and drawn into a Peel window.</p>
@@ -24,5 +29,6 @@ libsoup and OpenSSL, running in OrangeOS processes and drawn into a Peel window.
   <li>Not yet: WebGL, protected (DRM) video, AV1.</li>
 </ul>
 <p><a id="home" href="start.html">Back to the start page</a></p>
+</article>
 </body>
 </html>

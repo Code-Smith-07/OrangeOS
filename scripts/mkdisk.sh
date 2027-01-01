@@ -61,9 +61,9 @@ cp "$ZIG_LIB/libc/musl/COPYRIGHT" "$ROOTFS/share/licenses/musl-COPYRIGHT.txt"
 for lib in libcxx libcxxabi libunwind; do
     cp "$ZIG_LIB/$lib/LICENSE.TXT" "$ROOTFS/share/licenses/llvm-$lib-LICENSE.txt"
 done
-cp userland/servers/peel/assets/coastal-glass-1280.bmp "$ROOTFS/share/wallpapers/coastal-glass.bmp"
-cp userland/servers/peel/assets/citrus-atelier-1280.bmp "$ROOTFS/share/wallpapers/citrus-atelier.bmp"
-cp userland/servers/peel/assets/midnight-aurora-1280.bmp "$ROOTFS/share/wallpapers/midnight-aurora.bmp"
+cp assets/wallpapers/coastal-glass-source.png "$ROOTFS/share/wallpapers/coastal-glass.png"
+cp assets/wallpapers/citrus-atelier-source.png "$ROOTFS/share/wallpapers/citrus-atelier.png"
+cp assets/wallpapers/midnight-aurora-source.png "$ROOTFS/share/wallpapers/midnight-aurora.png"
 # Sample pictures for Image Viewer and Quick Look (this repository's own art).
 mkdir -p "$ROOTFS/share/pictures"
 cp assets/pictures/*.png "$ROOTFS/share/pictures/"

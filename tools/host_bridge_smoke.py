@@ -90,6 +90,8 @@ def run():
         snapshot_line = next(line for line in log().splitlines() if line.startswith("host-agent: snapshot "))
         snapshot = json.loads(snapshot_line.removeprefix("host-agent: snapshot "))
         assert snapshot["provider"] == "macos" and abs(snapshot["unix_seconds"] - time.time()) < 15
+        zone = f"host-agent: time zone {snapshot['timezone']}, {time.localtime().tm_gmtoff // 60} minutes from UTC"
+        until(lambda: zone in log(), "the guest takes this Mac's time zone")
         assert isinstance(snapshot["timezone"], str) and snapshot["timezone"]
         print(f"PASS real Mac snapshot: timezone={snapshot['timezone']}", flush=True)
         def hardware():
@@ -121,13 +123,14 @@ def run():
         until(lambda: '"Welcome"' in log() and "squeeze: window" in log(), "desktop ready")
         until(lambda: "desktop: host indicators fresh" in log(), "live Mac indicators reach menu bar")
         time.sleep(1)
-        status_bar = ui.region(800, 0, 180, 28)
         ui.key("f4")
         ui.click(1050, 458)
         until(lambda: "hardware: view snapshot" in log(), "anchored Control Center displays live snapshot")
         ui.move(750, 80)
         time.sleep(.5)
         baseline = ui.region(908, 36, 360, 424)
+        # With the panel open: its shadow falls under the translucent bar.
+        status_bar = ui.region(800, 0, 180, 28)
         offset = len(log())
         for _ in range(3):
             ui.click(925, 387)

@@ -4,11 +4,12 @@
 //! A 1280x800 logical desktop at 2x has a 16 MB backing buffer. Damage
 //! tracking keeps most updates small; frosted surfaces expand their damage.
 
+pub const curve = @import("curve.zig");
+
 pub const Color = u32;
 
 /// Exact changed pixels, rounded out to logical coordinates for IPC damage.
 pub fn changedPixelBounds(before: []const u32, after: []const u32, stride: i32, scale: i32) Rect {
-    const std = @import("std");
     std.debug.assert(before.len == after.len and stride > 0 and scale > 0);
     const width: usize = @intCast(stride);
     std.debug.assert(before.len % width == 0);
@@ -34,7 +35,6 @@ pub fn changedPixelBounds(before: []const u32, after: []const u32, stride: i32, 
 }
 
 test "changed pixels cover first last and odd backing coordinates" {
-    const std = @import("std");
     const before = [_]u32{0} ** 64;
     var after = before;
     try std.testing.expect(changedPixelBounds(&before, &after, 8, 2).isEmpty());
@@ -71,17 +71,11 @@ pub fn FrostCache(comptime capacity: usize) type {
         }
 
         fn render(s: *const Surface, r: Rect, radius: i32, tint: Color, opacity: u8, shadow: bool) void {
-            if (shadow) {
-                var spread: i32 = 8;
-                while (spread > 0) : (spread -= 1) {
-                    s.rounded(.{ .x = r.x - spread, .y = r.y + 3, .w = r.w + spread * 2, .h = r.h + spread }, radius + spread, 0x333153, 4);
-                }
-            }
+            if (shadow) paintShadow(s, r, SHADOW_PANEL, radius);
             s.frost(r, radius, tint, opacity);
         }
 
         fn paintImpl(self: *@This(), s: *const Surface, r: Rect, radius: i32, tint: Color, opacity: u8, shadow: bool) void {
-            const std = @import("std");
             const extent = if (shadow) shadowExtent(r) else r;
             const bounds = Rect.intersect(extent, .{ .x = 0, .y = 0, .w = s.width, .h = s.height });
             const area = s.clipped(extent);
@@ -164,285 +158,170 @@ pub fn FrostCache(comptime capacity: usize) type {
     };
 }
 
+// ── Shadows ───────────────────────────────────────────────────────────────
+// Two soft layers, as light makes them: a wide faint one that says how high a
+// surface floats, and a tight one where it meets what is below. Each layer is
+// a blurred rectangle, which is the product of one curve along x and one
+// along y, so a whole shadow costs two small tables and one multiplication a
+// pixel, at any size and softness.
+
+pub const ShadowLayer = struct { blur: i32, dy: i32, strength: u32 };
+pub const Shadow = struct {
+    wide: ShadowLayer,
+    tight: ShadowLayer,
+
+    /// Everything the shadow touches.
+    pub fn extent(self: Shadow, r: Rect) Rect {
+        const top = @max(self.wide.blur - self.wide.dy, self.tight.blur - self.tight.dy);
+        const bottom = @max(self.wide.blur + self.wide.dy, self.tight.blur + self.tight.dy);
+        const side = @max(self.wide.blur, self.tight.blur);
+        return .{ .x = r.x - side, .y = r.y - top, .w = r.w + side * 2, .h = r.h + top + bottom };
+    }
+};
+/// The window in front, the windows behind it, and menus, panels and the dock.
+pub const SHADOW_FRONT = Shadow{ .wide = .{ .blur = 34, .dy = 16, .strength = 100 }, .tight = .{ .blur = 6, .dy = 2, .strength = 62 } };
+pub const SHADOW_BACK = Shadow{ .wide = .{ .blur = 22, .dy = 8, .strength = 58 }, .tight = .{ .blur = 4, .dy = 1, .strength = 44 } };
+pub const SHADOW_PANEL = Shadow{ .wide = .{ .blur = 24, .dy = 10, .strength = 72 }, .tight = .{ .blur = 4, .dy = 1, .strength = 44 } };
+
 pub fn shadowExtent(r: Rect) Rect {
-    return .{ .x = r.x - 8, .y = r.y, .w = r.w + 16, .h = r.h + 11 };
+    return SHADOW_PANEL.extent(r);
+}
+/// Large enough for a window in front or behind.
+pub fn windowShadowExtent(r: Rect) Rect {
+    return SHADOW_FRONT.extent(r);
 }
 
-// Exact repeated RGB blend tables for straight window-shadow edges. Unlike
-// collapsing layers into one alpha, this preserves each layer's rounding.
-const shadow_tables = tables: {
-    @setEvalBranchQuota(1_000_000);
-    var result: [2][14][2][3][256]u8 = undefined;
-    for (0..2) |active| for (0..14) |count| for (0..2) |edge| for (0..3) |channel| for (0..256) |value| {
-        var out: u32 = @intCast(value);
-        const tint = ([_]u32{ 0x1F, 0x18, 0x3C })[channel];
-        const alpha: u32 = if (active == 1) 5 else 3;
-        for (0..count) |layer| {
-            const a = alpha - @intFromBool(edge == 1 and layer + 1 == count);
-            out = (out * (255 - a) + tint * a) / 255;
-        }
-        result[active][count][edge][channel][value] = @intCast(out);
-    };
-    break :tables result;
+/// The running sum of a bell curve, 0 to 32768 over 256 steps, ending
+/// exactly at both so a shadow has no visible outer line.
+const FADE = fade: {
+    @setEvalBranchQuota(20_000);
+    var sums: [257]f64 = undefined;
+    var sum: f64 = 0;
+    for (0..257) |i| {
+        const x = (@as(f64, @floatFromInt(i)) - 128.0) / 128.0;
+        // (1 - x^2)^3: bell shaped, and zero with its slope at the ends.
+        const bell = (1 - x * x) * (1 - x * x) * (1 - x * x);
+        sum += bell;
+        sums[i] = sum;
+    }
+    var out: [257]u32 = undefined;
+    for (0..257) |i| out[i] = @intFromFloat(sums[i] / sum * 32768.0);
+    break :fade out;
 };
+/// How dark at `d` half-pixels inside an edge blurred over +-`blur` pixels.
+fn fade(d2: i32, blur: i32) u32 {
+    const t = @divTrunc((d2 + blur * 2) * 64, @max(1, blur));
+    return FADE[@intCast(@max(0, @min(256, t)))];
+}
+fn across(at: i32, from: i32, to: i32, blur: i32) u32 {
+    return (fade((at - from) * 2 + 1, blur) * fade((to - at) * 2 - 1, blur)) >> 15;
+}
+var shadow_columns: [2][4096]u32 = undefined;
+// An ordered 4 x 4 pattern added before rounding: without it a wide shadow on
+// a plain surface shows steps.
+const DITHER = [4][4]u32{ .{ 0, 8, 2, 10 }, .{ 12, 4, 14, 6 }, .{ 3, 11, 1, 9 }, .{ 15, 7, 13, 5 } };
 
 pub fn windowShadow(s: *const Surface, r: Rect, active: bool) void {
-    windowShadowImpl(s, r, active, true, true);
+    paintShadow(s, r, if (active) SHADOW_FRONT else SHADOW_BACK, 14);
 }
 
-// Rounded shadow geometry is translation-invariant at normal window sizes.
-// Cache only the exact thirteen alpha operations, NOT finished backdrop pixels:
-// moving windows and live applications always receive the current backdrop.
-// Horizontal corners are mirror images, so two masks cover all four corners.
-// Four bounded entries cover active/inactive shadows at 1x/2x (495,616 bytes).
-const SHADOW_CORNER_PIXELS = 44 * (38 + 50) * 4;
-var shadow_corner_masks: [2][2][SHADOW_CORNER_PIXELS]u64 = undefined;
-var shadow_corner_valid = [_][2]bool{.{ false, false }} ** 2;
-const shadow_single_blends = tables: {
-    @setEvalBranchQuota(100_000);
-    var result: [6][3][256]u8 = undefined;
-    for (0..6) |alpha| for (0..3) |channel| for (0..256) |value| {
-        const tint = ([_]usize{ 0x1F, 0x18, 0x3C })[channel];
-        result[alpha][channel][value] = @intCast((value * (255 - alpha) + tint * alpha) / 255);
-    };
-    break :tables result;
-};
+/// How dark at physical pixel (x, y) below a rounded rectangle: the same
+/// fade, by the distance from its rounded outline. For a blur smaller than
+/// the corners, whose shadow would otherwise show a square corner.
+fn belowRounded(x: i32, y: i32, left: i32, top: i32, right: i32, bottom: i32, radius: i32, blur: i32) u32 {
+    const ix = @min(x * 2 + 1 - left * 2, right * 2 - x * 2 - 1); // half pixels inside
+    const iy = @min(y * 2 + 1 - top * 2, bottom * 2 - y * 2 - 1);
+    const dx = radius * 2 - ix;
+    const dy = radius * 2 - iy;
+    if (dx <= 0 or dy <= 0) return fade(@min(ix, iy), blur);
+    return fade(radius * 2 - @as(i32, @intCast(std.math.sqrt(@as(u32, @intCast(dx * dx + dy * dy))))), blur);
+}
 
-fn shadowCornerMasks(scale: i32, active: bool) []const u64 {
-    const si: usize = @intCast(scale - 1);
-    const ai = @intFromBool(active);
-    const masks = &shadow_corner_masks[si][ai];
-    if (shadow_corner_valid[si][ai]) return masks;
-    const width: usize = @intCast(44 * scale);
-    var offset: usize = 0;
-    for ([_]bool{ false, true }) |bottom| {
-        const height: usize = @intCast((if (bottom) @as(i32, 50) else 38) * scale);
-        for (0..height) |row| for (0..width) |col| {
-            const x = @as(i32, @intCast(col)) - 14 * scale;
-            const y = @as(i32, @intCast(row)) + (if (bottom) @as(i32, 34) else -8) * scale;
-            // Original renderer paints the outside fringe plus 13-point
-            // interior corner cutouts. Keep the remaining interior untouched.
-            const eligible = x < 0 or y < 0 or y >= 64 * scale or
-                (x < 13 * scale and (y < 13 * scale or y >= 51 * scale));
-            var mask: u64 = 0;
-            if (eligible) {
-                var layer: i32 = 14;
-                while (layer >= 2) : (layer -= 1) {
-                    if (x < -layer * scale or y < (6 - layer) * scale or
-                        x >= (64 + layer) * scale or y >= (70 + layer) * scale) continue;
-                    const radius = (16 + layer) * scale;
-                    const dx = @max(@max(16 * scale - x - 1, x - 48 * scale), 0);
-                    const dy = @max(@max(22 * scale - y - 1, y - 54 * scale), 0);
-                    const d = dx * dx + dy * dy;
-                    if (d > radius * radius) continue;
-                    var alpha: u32 = if (active) 5 else 3;
-                    if (d > radius * radius - 2 * radius)
-                        alpha = alpha * @as(u32, @intCast(radius * radius - d)) / @as(u32, @intCast(2 * radius));
-                    mask |= @as(u64, alpha) << @as(u6, @intCast((14 - layer) * 3));
-                    // lerp with zero alpha still canonicalizes the RGB word.
-                    mask |= @as(u64, 1) << 63;
-                }
+/// The shadow of `r`, a surface with corners of `radius`. Nothing is painted
+/// under it except near the corners, where it lets the shadow show.
+pub fn paintShadow(s: *const Surface, r: Rect, shadow: Shadow, radius: i32) void {
+    const corner = curve.extentOf(radius) + 1;
+    const area = s.clipped(shadow.extent(r));
+    if (area.isEmpty() or area.w * s.scale > shadow_columns[0].len) return;
+    const sc = s.scale;
+    const layers = [2]ShadowLayer{ shadow.wide, shadow.tight };
+    const round = [2]bool{ layers[0].blur < radius * 2, layers[1].blur < radius * 2 };
+    for (layers, 0..) |l, n| for (0..@intCast(area.w * sc)) |i| {
+        shadow_columns[n][i] = across(area.x * sc + @as(i32, @intCast(i)), r.x * sc, r.right() * sc, l.blur * sc);
+    };
+    var y = area.y * sc;
+    while (y < area.bottom() * sc) : (y += 1) {
+        var rows: [2]u32 = undefined;
+        for (layers, 0..) |l, n| rows[n] = (across(y, (r.y + l.dy) * sc, (r.bottom() + l.dy) * sc, l.blur * sc) * l.strength) / 255;
+        if (rows[0] | rows[1] == 0) continue;
+        const inside = y >= r.y * sc and y < r.bottom() * sc;
+        const in_corner = y < (r.y + corner) * sc or y >= (r.bottom() - corner) * sc;
+        const inset = if (in_corner) corner else 0;
+        const skip_from = if (inside) (r.x + inset) * sc else std.math.maxInt(i32);
+        const skip_to = (r.right() - inset) * sc;
+        var x = area.x * sc;
+        while (x < area.right() * sc) : (x += 1) {
+            if (x >= skip_from and x < skip_to) {
+                x = skip_to - 1;
+                continue;
             }
-            masks[offset + row * width + col] = mask;
+            const i: usize = @intCast(x - area.x * sc);
+            var ab: [2]u32 = undefined; // 0..65536
+            const at_side = x < (r.x + corner) * sc or x >= (r.right() - corner) * sc;
+            for (layers, 0..) |l, n| {
+                // Only around the corners does the outline's curve matter.
+                const near = round[n] and at_side and (y < (r.y + corner + l.dy) * sc or y >= (r.bottom() - corner) * sc);
+                ab[n] = if (near)
+                    (belowRounded(x, y, r.x * sc, (r.y + l.dy) * sc, r.right() * sc, (r.bottom() + l.dy) * sc, radius * sc, l.blur * sc) * l.strength / 255) * 2
+                else
+                    (shadow_columns[n][i] * rows[n]) >> 14;
+            }
+            const a = ab[0];
+            const b = ab[1];
+            const dark = a + b - @as(u32, @intCast((@as(u64, a) * b) >> 16));
+            if (dark == 0) continue;
+            const keep = 65536 - @min(65536, dark);
+            const index: usize = @intCast(y * s.stride + x);
+            const c = s.pixels[index];
+            const d = DITHER[@intCast(y & 3)][@intCast(x & 3)] * 4096 + 2048;
+            s.pixels[index] = ((((c >> 16) & 255) * keep + d) >> 16) << 16 | ((((c >> 8) & 255) * keep + d) >> 16) << 8 | (((c & 255) * keep + d) >> 16);
+        }
+    }
+}
+
+const std = @import("std");
+
+test "a shadow is soft, symmetric, ends at its extent and respects damage" {
+    var pixels: [240 * 240 * 4]u32 = undefined;
+    for ([_]i32{ 1, 2 }) |scale| {
+        @memset(&pixels, 0xFFFFFF);
+        var s = Surface{ .pixels = &pixels, .width = 240, .height = 240, .stride = 240 * scale, .scale = scale };
+        const r = Rect{ .x = 60, .y = 50, .w = 120, .h = 110 };
+        windowShadow(&s, r, true);
+        const extent = windowShadowExtent(r);
+        // Outside the extent nothing changes, and just inside it is faint.
+        for (0..@intCast(240 * scale)) |y| for (0..@intCast(240 * scale)) |x| {
+            const px: i32 = @intCast(x);
+            const py: i32 = @intCast(y);
+            const c = s.getPhysical(px, py);
+            if (!extent.contains(@divTrunc(px, scale), @divTrunc(py, scale))) try std.testing.expectEqual(@as(u32, 0xFFFFFF), c);
         };
-        offset += width * height;
-    }
-    shadow_corner_valid[si][ai] = true;
-    return masks;
-}
-
-fn paintShadowCorners(s: *const Surface, r: Rect, active: bool) void {
-    const masks = shadowCornerMasks(s.scale, active);
-    const mask_width: usize = @intCast(44 * s.scale);
-    var offset: usize = 0;
-    for ([_]bool{ false, true }) |bottom| {
-        const height: i32 = if (bottom) 50 else 38;
-        for ([_]bool{ false, true }) |right| {
-            const patch = Rect{ .x = if (right) r.right() - 30 else r.x - 14, .y = if (bottom) r.bottom() - 30 else r.y - 8, .w = 44, .h = height };
-            const area = s.clipped(patch);
-            if (area.isEmpty()) continue;
-            var y = area.y * s.scale;
-            while (y < area.bottom() * s.scale) : (y += 1) {
-                const row: usize = @intCast(y - patch.y * s.scale);
-                var x = area.x * s.scale;
-                while (x < area.right() * s.scale) : (x += 1) {
-                    const col: usize = @intCast(x - patch.x * s.scale);
-                    const mask_col = if (right) mask_width - 1 - col else col;
-                    var mask = masks[offset + row * mask_width + mask_col];
-                    if (mask == 0) continue;
-                    mask &= ~(@as(u64, 1) << 63);
-                    const index: usize = @intCast(y * s.stride + x);
-                    const pixel = s.pixels[index];
-                    var red = (pixel >> 16) & 255;
-                    var green = (pixel >> 8) & 255;
-                    var blue = pixel & 255;
-                    while (mask != 0) : (mask >>= 3) {
-                        const alpha: usize = @intCast(mask & 7);
-                        if (alpha == 0) continue;
-                        const lut = &shadow_single_blends[alpha];
-                        red = lut[0][red];
-                        green = lut[1][green];
-                        blue = lut[2][blue];
-                    }
-                    s.pixels[index] = (red << 16) | (green << 8) | blue;
-                }
-            }
+        try std.testing.expect(s.getPhysical((r.x - 32) * scale, 120 * scale) & 255 > 250);
+        // Darker towards the window, darkest below it, clear of it beside.
+        const beside = s.getPhysical((r.x - 3) * scale, 120 * scale) & 255;
+        const below = s.getPhysical(120 * scale, (r.bottom() + 2) * scale) & 255;
+        const above = s.getPhysical(120 * scale, (r.y - 2) * scale) & 255;
+        try std.testing.expect(below < above and beside < 250 and below > 90);
+        try std.testing.expectEqual(@as(u32, 0xFFFFFF), s.getPhysical(120 * scale, 100 * scale));
+        const whole = pixels;
+        // Painted in pieces it is the same picture.
+        @memset(&pixels, 0xFFFFFF);
+        for ([_]Rect{ .{ .x = 0, .y = 0, .w = 97, .h = 240 }, .{ .x = 97, .y = 0, .w = 143, .h = 131 }, .{ .x = 97, .y = 131, .w = 143, .h = 109 } }) |part| {
+            s.setClip(part);
+            windowShadow(&s, r, true);
         }
-        offset += mask_width * @as(usize, @intCast(height * s.scale));
+        try std.testing.expectEqualSlices(u32, &whole, &pixels);
     }
-}
-
-fn windowShadowImpl(s: *const Surface, r: Rect, active: bool, fast: bool, cache_corners: bool) void {
-    // Rounded windows expose backdrop INSIDE their rectangular bounds. Paint
-    // the shadow there too; the window silhouette masks it during composition.
-    // Previously the fringe-only optimization left hard square shadow cutouts.
-    const optimized = fast and r.w >= 64 and r.h >= 64;
-    const cached_corners = optimized and cache_corners and (s.scale == 1 or s.scale == 2);
-    if (cached_corners) paintShadowCorners(s, r, active);
-    const corner_size = @min(13, @divTrunc(@min(r.w, r.h), 2));
-    var layer: i32 = 14;
-    while (!cached_corners and layer >= 2) : (layer -= 1) {
-        const shadow = Rect{ .x = r.x - layer, .y = r.y - layer + 6, .w = r.w + layer * 2, .h = r.h + layer * 2 };
-        for ([_]i32{ r.y, r.bottom() - corner_size }) |y| for ([_]i32{ r.x, r.right() - corner_size }) |x| {
-            var corner = s.*;
-            corner.setClip(Rect.intersect(s.clip, .{ .x = x, .y = y, .w = corner_size, .h = corner_size }));
-            corner.rounded(shadow, 16 + layer, 0x1F183C, if (active) 5 else 3);
-        };
-    }
-    // Only the corners need rounded coverage evaluated for all thirteen
-    // layers. Straight edges use the exact precomputed colour transformation.
-    const centers = [_]Rect{
-        .{ .x = r.x + 30, .y = r.y - 14, .w = r.w - 60, .h = 14 },
-        .{ .x = r.x + 30, .y = r.bottom(), .w = r.w - 60, .h = 20 },
-        .{ .x = r.x - 14, .y = r.y + 30, .w = 14, .h = r.h - 60 },
-        .{ .x = r.right(), .y = r.y + 30, .w = 14, .h = r.h - 60 },
-    };
-    var spread: i32 = 14;
-    while (!cached_corners and spread >= 2) : (spread -= 1) {
-        const shadow = Rect{ .x = r.x - spread, .y = r.y - spread + 6, .w = r.w + spread * 2, .h = r.h + spread * 2 };
-        const strips = [_]Rect{
-            .{ .x = shadow.x, .y = shadow.y, .w = shadow.w, .h = r.y - shadow.y },
-            .{ .x = shadow.x, .y = r.bottom(), .w = shadow.w, .h = shadow.bottom() - r.bottom() },
-            .{ .x = shadow.x, .y = r.y, .w = spread, .h = r.h },
-            .{ .x = r.right(), .y = r.y, .w = spread, .h = r.h },
-        };
-        for (strips, 0..) |strip, side| {
-            var part = s.*;
-            if (optimized) {
-                const center = centers[side];
-                const ends = if (side < 2) [_]Rect{
-                    .{ .x = strip.x, .y = strip.y, .w = center.x - strip.x, .h = strip.h },
-                    .{ .x = center.right(), .y = strip.y, .w = strip.right() - center.right(), .h = strip.h },
-                } else [_]Rect{
-                    .{ .x = strip.x, .y = strip.y, .w = strip.w, .h = center.y - strip.y },
-                    .{ .x = strip.x, .y = center.bottom(), .w = strip.w, .h = strip.bottom() - center.bottom() },
-                };
-                for (ends) |end| {
-                    part.setClip(Rect.intersect(s.clip, end));
-                    part.rounded(shadow, 16 + spread, 0x1F183C, if (active) 5 else 3);
-                }
-            } else {
-                part.setClip(Rect.intersect(s.clip, strip));
-                part.rounded(shadow, 16 + spread, 0x1F183C, if (active) 5 else 3);
-            }
-        }
-    }
-    if (!optimized) return;
-    for (centers, 0..) |center, side| {
-        const area = s.clipped(center);
-        if (area.isEmpty()) continue;
-        var y = area.y * s.scale;
-        while (y < area.bottom() * s.scale) : (y += 1) {
-            var x = area.x * s.scale;
-            while (x < area.right() * s.scale) : (x += 1) {
-                const needed = switch (side) {
-                    0 => r.y - @divTrunc(y, s.scale) + 6,
-                    1 => @divTrunc(y, s.scale) - r.bottom() - 5,
-                    2 => r.x - @divTrunc(x, s.scale),
-                    else => @divTrunc(x, s.scale) - r.right() + 1,
-                };
-                const count: usize = @intCast(@max(0, @as(i32, 15) - @max(2, needed)));
-                const outer_pixel = switch (side) {
-                    0 => @mod(y, s.scale) == 0,
-                    1 => @mod(y, s.scale) == s.scale - 1,
-                    2 => @mod(x, s.scale) == 0,
-                    else => @mod(x, s.scale) == s.scale - 1,
-                };
-                const edge = needed >= 2 and needed <= 14 and outer_pixel;
-                const lut = &shadow_tables[@intFromBool(active)][count][@intFromBool(edge)];
-                const idx: usize = @intCast(y * s.stride + x);
-                const c = s.pixels[idx];
-                s.pixels[idx] = (@as(u32, lut[0][(c >> 16) & 255]) << 16) | (@as(u32, lut[1][(c >> 8) & 255]) << 8) | lut[2][c & 255];
-            }
-        }
-    }
-}
-
-test "fast window shadows exactly match layered shadows at 1x and 2x" {
-    const std = @import("std");
-    var pixels: [280 * 260]u32 = undefined;
-    for ([_]i32{ 1, 2 }) |scale| for ([_]bool{ false, true }) |active| for (0..3) |variant| {
-        for (&pixels, 0..) |*p, i| p.* = @intCast((i * 1987) & 0xFFFFFF);
-        const original = pixels;
-        var s = Surface{ .pixels = &pixels, .width = 140, .height = 130, .stride = 140 * scale, .scale = scale };
-        const r = if (variant == 0) Rect{ .x = 20, .y = 20, .w = 90, .h = 80 } else Rect{ .x = -4, .y = -3, .w = 104, .h = 99 };
-        if (variant == 2) s.setClip(.{ .x = 3, .y = 4, .w = 87, .h = 102 });
-        windowShadowImpl(&s, r, active, false, false);
-        const expected = pixels;
-        pixels = original;
-        windowShadow(&s, r, active);
-        try std.testing.expectEqualSlices(u32, &expected, &pixels);
-    };
-}
-
-test "shadow masks preserve live backdrop changes, minimum geometry and clipped translations" {
-    const std = @import("std");
-    const pixels = try std.testing.allocator.alloc(u32, 144 * 136 * 9);
-    defer std.testing.allocator.free(pixels);
-    const original = try std.testing.allocator.alloc(u32, pixels.len);
-    defer std.testing.allocator.free(original);
-    const expected = try std.testing.allocator.alloc(u32, pixels.len);
-    defer std.testing.allocator.free(expected);
-    for ([_]i32{ 1, 2, 3 }) |scale| for (0..12) |iteration| {
-        // Vary all 32 bits so even zero-alpha RGB canonicalization is covered.
-        for (pixels, 0..) |*p, i| p.* = @truncate((i + iteration * 773) *% 917_813);
-        @memcpy(original, pixels);
-        var s = Surface{ .pixels = pixels.ptr, .width = 144, .height = 136, .stride = 144 * scale, .scale = scale };
-        const r = Rect{ .x = @as(i32, @intCast(iteration)) * 5 - 20, .y = @as(i32, @intCast(iteration)) * 4 - 16, .w = 62 + @as(i32, @intCast(iteration)) * 3, .h = 64 + @as(i32, @intCast(iteration)) * 2 };
-        if (iteration % 3 != 0) s.setClip(.{ .x = 7, .y = 9, .w = 109, .h = 99 });
-        windowShadowImpl(&s, r, iteration % 2 == 0, true, false);
-        @memcpy(expected, pixels);
-        @memcpy(pixels, original);
-        windowShadow(&s, r, iteration % 2 == 0);
-        try std.testing.expectEqualSlices(u32, expected, pixels);
-    };
-}
-
-test "optional native shadow microbenchmark" {
-    const std = @import("std");
-    if (!std.process.hasEnvVarConstant("ORANGE_SHADOW_BENCH")) return;
-    const pixels = try std.testing.allocator.alloc(u32, 1280 * 800 * 4);
-    defer std.testing.allocator.free(pixels);
-    for (pixels, 0..) |*p, i| p.* = @truncate(i *% 917_813);
-    const s = Surface{ .pixels = pixels.ptr, .width = 1280, .height = 800, .stride = 2560, .scale = 2 };
-    const r = Rect{ .x = 160, .y = 120, .w = 580, .h = 410 };
-    // Keep a cold native measurement separate from warm moving-window work.
-    shadow_corner_valid[1][1] = false;
-    var timer = try std.time.Timer.start();
-    windowShadow(&s, r, true);
-    const cold = timer.read();
-    var times: [2]u64 = undefined;
-    for ([_]bool{ false, true }, 0..) |cached, mode| {
-        timer.reset();
-        for (0..160) |frame| {
-            var moved = r;
-            moved.x += @as(i32, @intCast(frame % 11));
-            windowShadowImpl(&s, moved, true, true, cached);
-        }
-        times[mode] = timer.read() / 160;
-    }
-    std.debug.print("\n2x native shadow: cold {d} us; previous straight-edge fast path {d} us; cached corners {d} us (not guest timings)\n", .{ cold / 1000, times[0] / 1000, times[1] / 1000 });
-    std.mem.doNotOptimizeAway(pixels);
 }
 
 pub const Rect = struct {
@@ -519,7 +398,6 @@ pub const Damage = struct {
 };
 
 test "damage retains distant rectangles and never loses overflow" {
-    const std = @import("std");
     var d: Damage = .{};
     d.add(.{ .x = 0, .y = 0, .w = 100, .h = 10 });
     d.add(.{ .x = 0, .y = 700, .w = 100, .h = 10 });
@@ -589,26 +467,88 @@ pub const Surface = struct {
             @memset(self.pixels[begin..][0..@intCast(area.w * self.scale)], c);
         }
     }
-    /// Evaluate edges at backing resolution, not in enlarged logical pixels.
-    pub fn rounded(self: *const Surface, r: Rect, radius: i32, color: Color, alpha: u8) void {
-        const area = self.clipped(r);
+    /// The shape of `r` with rounded corners, in physical pixels.
+    pub fn shapeOf(self: *const Surface, r: Rect, radius: i32) curve.Shape {
         const sc = self.scale;
-        const rad = @max(0, @min(radius, @divTrunc(@min(r.w, r.h), 2))) * sc;
-        var y = area.y * sc;
-        while (y < area.bottom() * sc) : (y += 1) {
-            var x = area.x * sc;
-            while (x < area.right() * sc) : (x += 1) {
-                const dx = @max(@max(r.x * sc + rad - x - 1, x - (r.right() * sc - rad)), 0);
-                const dy = @max(@max(r.y * sc + rad - y - 1, y - (r.bottom() * sc - rad)), 0);
-                const d = dx * dx + dy * dy;
-                if (d > rad * rad) continue;
-                var a: u32 = alpha;
-                const edge = @max(1, 2 * rad);
-                if (rad > 0 and d > rad * rad - edge) a = a * @as(u32, @intCast(rad * rad - d)) / @as(u32, @intCast(edge));
-                const idx: usize = @intCast(y * self.stride + x);
-                self.pixels[idx] = lerp(self.pixels[idx], color, @intCast(a));
+        return curve.Shape.init(r.x * sc, r.y * sc, r.right() * sc, r.bottom() * sc, radius * sc);
+    }
+
+    /// A filled rectangle with smooth corners (curve.zig).
+    pub fn rounded(self: *const Surface, r: Rect, radius: i32, color: Color, alpha: u8) void {
+        self.paintShape(self.shapeOf(r, radius), color, alpha);
+    }
+
+    pub fn paintShape(self: *const Surface, shape: curve.Shape, color: Color, alpha: u8) void {
+        const area = self.clippedPhysical(shape) orelse return;
+        var y = area[1];
+        while (y < area[3]) : (y += 1) {
+            const begin: usize = @intCast(y * self.stride);
+            const e = if (shape.row(y) < shape.e) shape.e else 0;
+            var x = area[0];
+            const middle = @min(area[2], shape.x1 - e);
+            while (x < @min(area[2], shape.x0 + e)) : (x += 1) self.cover(begin + @as(usize, @intCast(x)), shape.coverage(x, y), color, alpha);
+            if (x < middle) {
+                const run = self.pixels[begin + @as(usize, @intCast(x)) ..][0..@intCast(middle - x)];
+                if (alpha == 255) @memset(run, color) else for (run) |*p| {
+                    p.* = lerp(p.*, color, alpha);
+                }
+                x = middle;
+            }
+            while (x < area[2]) : (x += 1) self.cover(begin + @as(usize, @intCast(x)), shape.coverage(x, y), color, alpha);
+        }
+    }
+
+    inline fn cover(self: *const Surface, index: usize, coverage: u8, color: Color, alpha: u8) void {
+        const a = (@as(u32, coverage) * alpha + 127) / 255;
+        if (a == 0) return;
+        self.pixels[index] = if (a == 255) color else lerp(self.pixels[index], color, @intCast(a));
+    }
+
+    /// The physical rectangle a shape may touch: x0, y0, x1, y1.
+    fn clippedPhysical(self: *const Surface, shape: curve.Shape) ?[4]i32 {
+        const sc = self.scale;
+        const clip = self.clipped(.{ .x = 0, .y = 0, .w = self.width, .h = self.height });
+        const out = [4]i32{ @max(shape.x0, clip.x * sc), @max(shape.y0, clip.y * sc), @min(shape.x1, clip.right() * sc), @min(shape.y1, clip.bottom() * sc) };
+        return if (out[0] >= out[2] or out[1] >= out[3]) null else out;
+    }
+
+    /// A line of `pixels` physical pixels just inside the edge of `r`,
+    /// `top` strong at the top fading to `bottom`: the light on a real edge.
+    /// One pixel is the finest line a Retina screen has. `inset` moves it
+    /// that many pixels inwards, for a lit line inside a dark one.
+    pub fn edge(self: *const Surface, r: Rect, radius: i32, inset: i32, pixels: i32, color: Color, top: u8, bottom: u8) void {
+        const at = self.shapeOf(r, radius);
+        const outer = if (inset == 0) at else curve.Shape.init(at.x0 + inset, at.y0 + inset, at.x1 - inset, at.y1 - inset, radius * self.scale - inset);
+        const inner = curve.Shape.init(outer.x0 + pixels, outer.y0 + pixels, outer.x1 - pixels, outer.y1 - pixels, radius * self.scale - inset - pixels);
+        const area = self.clippedPhysical(outer) orelse return;
+        const height = @max(1, outer.y1 - outer.y0 - 1);
+        var y = area[1];
+        while (y < area[3]) : (y += 1) {
+            const t = @divTrunc((y - outer.y0) * 255, height);
+            const alpha: u32 = @intCast(@divTrunc(@as(i32, top) * (255 - t) + @as(i32, bottom) * t, 255));
+            if (alpha == 0) continue;
+            // Away from the corners and the two flat lines only the ends count.
+            const reach = if (outer.row(y) < @max(outer.e, pixels)) outer.x1 - outer.x0 else pixels;
+            var x = area[0];
+            while (x < area[2]) : (x += 1) {
+                if (x - outer.x0 >= reach and outer.x1 - x > reach) {
+                    x = outer.x1 - reach - 1;
+                    continue;
+                }
+                const ring = @as(u32, outer.coverage(x, y)) -| inner.coverage(x, y);
+                if (ring == 0) continue;
+                const index: usize = @intCast(y * self.stride + x);
+                self.pixels[index] = lerp(self.pixels[index], color, @intCast((ring * alpha + 127) / 255));
             }
         }
+    }
+
+    /// A horizontal or vertical line `pixels` physical pixels thick, placed
+    /// at the top (or left) of its point. Separators look fine, not heavy.
+    pub fn hairline(self: *const Surface, x: i32, y: i32, length: i32, vertical: bool, color: Color, alpha: u8) void {
+        const sc = self.scale;
+        const shape = curve.Shape{ .x0 = x * sc, .y0 = y * sc, .x1 = x * sc + (if (vertical) 1 else length * sc), .y1 = y * sc + (if (vertical) length * sc else 1) };
+        self.paintShape(shape, color, alpha);
     }
 
     /// Real backdrop diffusion, followed by a translucent material tint.
@@ -655,7 +595,8 @@ pub const Surface = struct {
             blurPass(&frost_b, &frost_a, width, height, false);
         }
         const sc = self.scale;
-        const rad = @max(0, @min(radius, @divTrunc(@min(r.w, r.h), 2))) * sc;
+        const whole = self.shapeOf(r, radius);
+        const shape = if (top_only) whole.topOnly() else whole;
         const cached = fast and area.w * sc <= frost_top.len;
         var last_y0: i32 = -1;
         y = area.y * sc;
@@ -677,10 +618,8 @@ pub const Surface = struct {
             }
             var x = area.x * sc;
             while (x < area.right() * sc) : (x += 1) {
-                const dx = @max(@max(r.x * sc + rad - x - 1, x - (r.right() * sc - rad)), 0);
-                const dy = if (top_only) @max(r.y * sc + rad - y - 1, 0) else @max(@max(r.y * sc + rad - y - 1, y - (r.bottom() * sc - rad)), 0);
-                const d = dx * dx + dy * dy;
-                if (d > rad * rad) continue;
+                const coverage = shape.coverage(x, y);
+                if (coverage == 0) continue;
                 const fx = @max(0, @divTrunc((x - bounds.x * sc) * 256, step * sc) - 128);
                 const x0 = @min(width - 1, fx >> 8);
                 const x1 = @min(width - 1, x0 + 1);
@@ -689,8 +628,6 @@ pub const Surface = struct {
                 const bottom = if (cached) frost_bottom[index] else lerp(frost_a[@intCast(y1 * width + x0)], frost_a[@intCast(y1 * width + x1)], @intCast(fx & 255));
                 const diffused = lerp(top, bottom, @intCast(fy & 255));
                 const material = lerp(diffused, tint, opacity);
-                const edge = @max(1, 2 * rad);
-                const coverage: u8 = if (rad > 0 and d > rad * rad - edge) @intCast(@divTrunc((rad * rad - d) * 255, edge)) else 255;
                 // The loop is already confined to clipped physical bounds.
                 const target: usize = @intCast(y * self.stride + x);
                 self.pixels[target] = if (coverage == 255) material else lerp(self.pixels[target], material, coverage);
@@ -698,8 +635,9 @@ pub const Surface = struct {
         }
     }
 
+    /// A true circle, 2 x radius + 1 points wide, around point (x, y).
     pub fn circle(self: *const Surface, x: i32, y: i32, radius: i32, color: Color) void {
-        self.rounded(.{ .x = x - radius, .y = y - radius, .w = radius * 2 + 1, .h = radius * 2 + 1 }, radius, color, 255);
+        self.rounded(.{ .x = x - radius, .y = y - radius, .w = radius * 2 + 1, .h = radius * 2 + 1 }, radius + 1, color, 255);
     }
 
     pub fn line(self: *const Surface, x0: i32, y0: i32, x1: i32, y1: i32, color: Color) void {
@@ -772,7 +710,6 @@ var frost_top: [4096]u32 = undefined;
 var frost_bottom: [4096]u32 = undefined;
 
 test "row-cached frost exactly matches scalar reconstruction" {
-    const std = @import("std");
     var pixels: [96 * 80 * 4]u32 = undefined;
     for ([_]i32{ 1, 2 }) |scale| for ([_]bool{ false, true }) |top_only| for (0..3) |clip| {
         for (&pixels, 0..) |*p, i| p.* = @intCast((i * 71893) & 0xFFFFFF);
@@ -818,7 +755,6 @@ fn blurPass(src: []const u32, dst: []u32, width: i32, height: i32, horizontal: b
 }
 
 test "rolling blur is exactly the seven-tap clamped convolution" {
-    const std = @import("std");
     var source: [21 * 17]u32 = undefined;
     for (&source, 0..) |*p, i| p.* = @intCast((i * 18271) & 0xFFFFFF);
     var actual: [21 * 17]u32 = undefined;
@@ -851,7 +787,6 @@ pub fn expandForGlass(damage: Rect, glass: Rect) Rect {
 }
 
 test "frost spreads backdrop edges and confines all writes to damage" {
-    const std = @import("std");
     var pixels: [64 * 32]u32 = undefined;
     var s = Surface{ .pixels = &pixels, .width = 64, .height = 32, .stride = 64 };
     const full = Rect{ .x = 0, .y = 0, .w = 64, .h = 32 };
@@ -872,7 +807,6 @@ test "frost spreads backdrop edges and confines all writes to damage" {
 }
 
 test "glass damage grows to its dependency and skips unrelated surfaces" {
-    const std = @import("std");
     const glass = Rect{ .x = 10, .y = 10, .w = 100, .h = 30 };
     try std.testing.expectEqualDeep(glass, expandForGlass(.{ .x = 20, .y = 20, .w = 2, .h = 2 }, glass));
     const far = Rect{ .x = 200, .y = 200, .w = 5, .h = 5 };
@@ -880,7 +814,6 @@ test "glass damage grows to its dependency and skips unrelated surfaces" {
 }
 
 test "frost cache matches uncached pixels and invalidates changed backdrops" {
-    const std = @import("std");
     var cache: FrostCache(1024) = .{};
     var pixels: [1024]u32 = undefined;
     var s = Surface{ .pixels = &pixels, .width = 16, .height = 16, .stride = 32, .scale = 2 };
@@ -903,7 +836,6 @@ test "frost cache matches uncached pixels and invalidates changed backdrops" {
 }
 
 test "incremental frost halo exactly matches full repaint after local mutations" {
-    const std = @import("std");
     const capacity = 180 * 130 * 4;
     const cache = try std.testing.allocator.create(FrostCache(capacity));
     defer std.testing.allocator.destroy(cache);
@@ -943,7 +875,6 @@ test "incremental frost halo exactly matches full repaint after local mutations"
 }
 
 test "2x fill and rounded drawing obey logical damage clipping" {
-    const std = @import("std");
     var pixels = [_]u32{0} ** 256;
     var surface = Surface{ .pixels = &pixels, .width = 8, .height = 8, .stride = 16, .scale = 2 };
     surface.setClip(.{ .x = 2, .y = 2, .w = 3, .h = 3 });
@@ -958,7 +889,6 @@ test "2x fill and rounded drawing obey logical damage clipping" {
 }
 
 test "cached dock shadow is identical and partial repaint stays clipped" {
-    const std = @import("std");
     var cache: FrostCache(4096) = .{};
     var pixels: [4096]u32 = undefined;
     var s = Surface{ .pixels = &pixels, .width = 32, .height = 32, .stride = 64, .scale = 2 };
@@ -967,8 +897,7 @@ test "cached dock shadow is identical and partial repaint stays clipped" {
         for (&pixels, 0..) |*p, i| p.* = @intCast(i * 700 + (if (iteration > 1) @as(usize, 400) else 0));
         const original = pixels;
         if (iteration == 3) s.setClip(.{ .x = 10, .y = 4, .w = 5, .h = 6 }) else s.resetClip();
-        var spread: i32 = 8;
-        while (spread > 0) : (spread -= 1) s.rounded(.{ .x = r.x - spread, .y = r.y + 3, .w = r.w + spread * 2, .h = r.h + spread }, 4 + spread, 0x333153, 4);
+        paintShadow(&s, r, SHADOW_PANEL, 4);
         s.frost(r, 4, 0xEAEAFB, 104);
         const expected = pixels;
         pixels = original;

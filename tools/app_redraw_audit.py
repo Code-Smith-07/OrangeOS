@@ -72,7 +72,7 @@ try:
     audit('Trash', (700,610), (270,220,660,430), (310,403))
     g.click(281,189)
     g.click(588,732)
-    g.until(lambda: '"clock"' in g.log(), 'Clock')
+    g.until(lambda: '"Clock"' in g.log(), 'Clock')
     audit('Clock', (600,620), (485,570,310,50))
     (g.output/'audit.json').write_text(json.dumps(results, indent=2)+'\n')
 finally:

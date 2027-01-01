@@ -18,7 +18,6 @@ const account = @import("account");
 
 const BAR: i32 = ui.Metrics.toolbar_h;
 const SIDEBAR_W: i32 = 214;
-const CANVAS: u32 = 0xF0F1F4;
 const ROW_H: i32 = 44;
 const NOTE_H: i32 = 22;
 
@@ -257,16 +256,27 @@ fn build() void {
         },
         .datetime => {
             if (pulp.wallTime()) |seconds| {
-                const date = pulp.calendar.fromEpoch(seconds, pulp.timezone_minutes);
+                const date = pulp.calendar.fromEpoch(seconds, pulp.timezoneMinutes());
                 var a: [32]u8 = undefined;
                 var b: [32]u8 = undefined;
                 add(.{ .label = "Date", .value = text("{s} {d}", .{ pulp.calendar.dateText(&a, date), date.year }) });
                 add(.{ .label = "Time", .value = text("{s}", .{pulp.calendar.clockText(&b, date)}) });
             } else add(.{ .label = "Clock", .value = "Unavailable" });
-            const tz = pulp.timezone_minutes;
+            const tz = pulp.timezoneMinutes();
             add(.{ .label = "Time zone", .value = text("UTC{c}{d:0>2}:{d:0>2}", .{ @as(u8, if (tz < 0) '-' else '+'), @abs(tz) / 60, @abs(tz) % 60 }) });
+            var zone_buf: [48]u8 = undefined;
+            if (pulp.timezoneName(&zone_buf)) |name| {
+                // "Europe/Berlin" reads better as "Berlin, Europe".
+                var shown: [48]u8 = undefined;
+                @memcpy(shown[0..name.len], name);
+                for (shown[0..name.len]) |*c| if (c.* == '_') {
+                    c.* = ' ';
+                };
+                const cut = std.mem.lastIndexOfScalar(u8, name, '/');
+                add(.{ .label = "Place", .value = if (cut) |at| text("{s}, {s}", .{ shown[at + 1 .. name.len], shown[0..at] }) else text("{s}", .{shown[0..name.len]}) });
+            }
             endCard();
-            note("The time comes from your computer's clock.");
+            note("The time and time zone come from your computer.");
         },
         .keyboard => {
             add(.{ .label = "Layout", .value = "US English" });
@@ -503,23 +513,24 @@ fn paint() void {
     const H = app.height();
     const T = ui.Tone;
     const pointer = app.pointer;
-    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, CANVAS);
+    s.fill(.{ .x = 0, .y = 0, .w = W, .h = H }, T.base);
     s.fill(.{ .x = 0, .y = 0, .w = SIDEBAR_W, .h = H }, T.sidebar);
-    s.fill(.{ .x = SIDEBAR_W - 1, .y = 0, .w = 1, .h = H }, T.hairline);
+    s.hairline(SIDEBAR_W - 1, 0, H, true, T.hairline, 255);
     for (PANES, 0..) |info, i| {
         const r = sidebarRow(i);
         const active = @intFromEnum(pane) == i;
-        if (active) s.rounded(r, 7, T.accent, 255) else if (pointer.hover == 1 + i) s.rounded(r, 7, 0xE1E3E8, 255);
+        ui.sidebarItem(&s, r, active, pointer.hover == 1 + i, pointer.pressed == 1 + i);
         // A small glossy tile in the pane's own colour, with a white symbol.
         const tile = ui.Rect{ .x = r.x + 7, .y = r.y + 5, .w = 20, .h = 20 };
-        s.rounded(tile, 5, info.tint, 255);
-        s.rounded(.{ .x = tile.x + 1, .y = tile.y + 1, .w = 18, .h = 8 }, 4, 0xFFFFFF, 46);
+        s.rounded(tile, 6, info.tint, 255);
+        s.edge(tile, 6, 0, 1, 0x000000, 20, 60);
+        s.edge(tile, 6, 1, 1, 0xFFFFFF, 120, 0);
         ui.iconTint(&s, info.icon, tile.x + 3, tile.y + 3, 14, 0xFFFFFF);
-        ui.label(&s, info.name, r.x + 36, r.y + 11, 1, if (active) 0xFFFFFF else 0x2B2E34);
+        ui.label(&s, info.name, r.x + 36, r.y + 11, if (active) ui.Text.strong else ui.Text.body, T.text);
     }
     // The pane's name where a toolbar title goes.
-    ui.label(&s, PANES[@intFromEnum(pane)].name, contentX(), 22, 1, T.text);
-    s.fill(.{ .x = SIDEBAR_W, .y = BAR - 1, .w = W - SIDEBAR_W, .h = 1 }, T.hairline);
+    ui.label(&s, PANES[@intFromEnum(pane)].name, contentX(), 20, ui.Text.title, T.text);
+    s.hairline(SIDEBAR_W, BAR - 1, W - SIDEBAR_W, false, T.hairline, 255);
 
     // Cards first, then the rows on them.
     var start: usize = 0;
@@ -532,8 +543,7 @@ fn paint() void {
             const top = rowRect(start);
             const bottom = rowRect(i);
             const card = ui.Rect{ .x = top.x, .y = top.y, .w = top.w, .h = bottom.bottom() - top.y };
-            s.rounded(.{ .x = card.x, .y = card.y + 1, .w = card.w, .h = card.h }, 10, 0x000000, 14);
-            s.rounded(card, 10, 0xFFFFFF, 255);
+            ui.cardSurface(&s, card);
             start = i + 1;
         }
     }
@@ -541,10 +551,10 @@ fn paint() void {
         const r = rowRect(i);
         if (r.bottom() > H) break;
         if (row.kind == .note) {
-            ui.label(&s, ui.fitting(row.label, r.w - 8), r.x + 4, r.y + 7, 1, if (row.bad) 0xB05251 else T.secondary);
+            ui.label(&s, ui.fitting(row.label, r.w - 8), r.x + 4, r.y + 7, 1, if (row.bad) T.bad else T.secondary);
             continue;
         }
-        if (!row.last) s.fill(.{ .x = r.x + 16, .y = r.bottom() - 1, .w = r.w - 16, .h = 1 }, 0xECEDF0);
+        if (!row.last) s.hairline(r.x + 16, r.bottom() - 1, r.w - 32, false, T.hairline, 255);
         const c = controlRect(i);
         const label_room = (if (row.kind == .info) r.w - 32 else c.x - r.x - 28);
         ui.label(&s, ui.fitting(row.label, @max(0, label_room)), r.x + 16, r.y + 18, 1, T.text);
@@ -557,21 +567,16 @@ fn paint() void {
             },
             .toggle => {
                 ui.switchControl(&s, c, row.on);
-                if (!row.enabled) s.rounded(c, 12, 0xFFFFFF, 150);
+                if (!row.enabled) s.rounded(c, 13, T.card, 150);
             },
             .slider, .meter => {
                 const level = if (drag_row == i) drag_level else row.level;
                 const track = ui.Rect{ .x = c.x + 8, .y = c.y + @divTrunc(c.h, 2) - 2, .w = c.w - 16, .h = 5 };
-                s.rounded(track, 2, 0xDCDEE3, 255);
                 const fill_w = @divTrunc(track.w * level, 100);
-                const tone: u32 = if (row.bad) 0xE0544A else if (row.good) 0x34C759 else T.accent;
-                if (fill_w > 0) s.rounded(.{ .x = track.x, .y = track.y, .w = fill_w, .h = track.h }, 2, if (row.enabled or row.kind == .meter) tone else 0xB9BDC6, 255);
+                const tone: u32 = if (row.bad) 0xD93A2F else if (row.good) 0x2FA863 else T.accent_fill;
+                ui.track(&s, track, level, if (row.enabled or row.kind == .meter) tone else T.disabled);
                 if (row.kind == .slider) {
-                    // A round glossy knob with a soft shadow.
-                    const kx = track.x + fill_w;
-                    const ky = track.y + 2;
-                    s.circle(kx, ky + 1, 10, 0xD0D3D9);
-                    s.circle(kx, ky, 9, if (row.enabled) 0xFFFFFF else 0xF1F2F4);
+                    ui.knob(&s, track.x + fill_w, track.y + 2, 9, row.enabled);
                 }
                 const value = if (drag_row == i) text("{d}%", .{drag_level}) else row.value;
                 // Meters carry longer text ("41 MB of 96 MB used") under the bar's left.
@@ -589,7 +594,7 @@ fn paint() void {
                 ui.segmented(&s, c, row.choices.len, row.selected, hover);
                 for (row.choices, 0..) |choice, k| {
                     const seg = ui.segment(c, row.choices.len, k);
-                    ui.label(&s, choice, seg.x + @divTrunc(seg.w - ui.textWidth(choice, 1), 2), seg.y + 10, 1, if (!row.enabled) T.disabled else if (k == row.selected) T.accent else T.text);
+                    ui.label(&s, choice, seg.x + @divTrunc(seg.w - ui.textWidth(choice, ui.Text.body), 2), seg.y + 10, ui.Text.body, if (!row.enabled) T.disabled else if (k == row.selected) T.accent else T.text);
                 }
             },
             .field => if (row.field) |f| ui.textField(&s, c, f.text(), f.caret, focus == f, row.secure, ""),

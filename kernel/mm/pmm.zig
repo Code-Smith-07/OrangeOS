@@ -20,7 +20,7 @@ const limine = @import("../arch/arch.zig").boot;
 const console = @import("../console.zig");
 
 pub const PAGE_SIZE: usize = 4096;
-pub const MAX_ORDER: usize = 12; // 4 KiB << 12 = 16 MiB (2x desktop surfaces)
+pub const MAX_ORDER: usize = 13; // 4 KiB << 13 = 32 MiB (a whole 2940x1848 screen is 21 MiB)
 const ORDER_COUNT = MAX_ORDER + 1;
 
 pub const Error = error{

@@ -40,6 +40,7 @@ pub const NR = struct {
     pub const mkdir: u64 = 30;
     pub const fs_sync: u64 = 164;
     pub const clipboard: u64 = 165;
+    pub const local_zone: u64 = 167;
     pub const close: u64 = 21;
     pub const read: u64 = 22;
     pub const readdir: u64 = 34;
@@ -279,7 +280,21 @@ pub fn yield() void {
 }
 
 pub const calendar = @import("calendar");
-pub const timezone_minutes = @import("ui_options").timezone_minutes;
+/// Minutes local time is ahead of UTC: the computer's own zone when its
+/// companion or launcher gave it, otherwise the one this was built with.
+pub fn timezoneMinutes() i32 {
+    const value = syscall4(NR.local_zone, 0, 0, 0, 0);
+    return if (value < 0) @import("ui_options").timezone_minutes else @intCast(value - 1440);
+}
+/// The zone's name ("Europe/Berlin"), when known.
+pub fn timezoneName(out: *[48]u8) ?[]const u8 {
+    const n = syscall4(NR.local_zone, 1, @intFromPtr(out), out.len, 0);
+    return if (n <= 0) null else out[0..@intCast(n)];
+}
+/// Only the host companion's agent may.
+pub fn timezoneSet(minutes: i32, name: []const u8) bool {
+    return syscall4(NR.local_zone, 2, @intFromPtr(name.ptr), name.len, @intCast(minutes + 1440)) == 0;
+}
 pub fn wallTime() ?u64 {
     const value = syscall0(62);
     return if (value < 0) null else @intCast(value);

@@ -156,9 +156,10 @@ def system_checks(name, accel, cpus=4, memory=1024, machine="virt,gic-version=3"
             i = (y * width + x) * 3
             return tuple(pixels[i:i + 3])
         check(f"{name}: the screen is 2560x1600", (width, height) == (2560, 1600), f"{width}x{height}")
-        # The menu bar: light glass across the top, not the boot canvas.
+        # The menu bar: light glass across the top, not the boot canvas. A
+        # point or two may land on a symbol or a letter.
         bar = [at(x, 20) for x in range(400, 2400, 200)]
-        check(f"{name}: the desktop's menu bar is drawn", all(min(p) > 150 for p in bar), str(bar))
+        check(f"{name}: the desktop's menu bar is drawn", sum(min(p) > 150 for p in bar) >= 8, str(bar))
         out = m.type("uname", PROMPT)
         check(f"{name}: uname reports arm64", "Orange OS 0.1.0 Zest arm64" in out, out)
         out = m.type("echo typed on the serial console", PROMPT)

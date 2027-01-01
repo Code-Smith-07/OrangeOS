@@ -20,38 +20,37 @@ fn prepare(win: *const libpeel.Window) void {
     s.pixels = &background;
     // Build the editorial header once. Hover never recomputes a backdrop,
     // blur or full-window frame; each launch control has isolated damage.
-    s.fill(.{ .x = 0, .y = 0, .w = 430, .h = 382 }, 0xFAFAFB);
-    ui.icon(&s, .welcome, 24, 29, 66);
-    ui.label(&s, "Orange OS", 106, 44, 2, 0x24262A);
-    ui.label(&s, "Your desktop, ready to work.", 107, 83, 1, 0x76787D);
-    s.fill(.{ .x = 24, .y = 130, .w = 382, .h = 1 }, 0xE2E3E5);
-    ui.label(&s, "Open an application", 24, 192, 1, 0x76787D);
+    const T = ui.Tone;
+    s.fill(.{ .x = 0, .y = 0, .w = 430, .h = 382 }, T.canvas);
+    ui.icon(&s, .welcome, 24, 29, 72);
+    ui.label(&s, "Orange OS", 110, 42, ui.Text.heading, T.text);
+    ui.label(&s, "Your desktop, ready to work.", 111, 80, 1, T.secondary);
+    s.hairline(24, 130, 382, false, T.hairline, 255);
+    ui.label(&s, "Open an application", 24, 192, ui.Text.section, T.secondary);
 }
 fn control(s: *ui.Surface, t: ui.Button, pointer: ui.Pointer) void {
     const hover = pointer.hover == t.id;
     const pressed = pointer.pressed == t.id;
-    const border: u32 = if (pressed) 0xAAC8F4 else if (hover) 0xC3D7F5 else 0xE1E7EF;
-    const fill: u32 = if (pressed) 0xE7F0FC else if (hover) 0xF6FAFF else 0xFFFFFF;
+    const T = ui.Tone;
     if (t.id <= 3) {
         const kinds = [_]ui.Icon{ .files, .terminal, .clock };
         const titles = [_][]const u8{ "Files", "Terminal", "Clock" };
-        if (hover or pressed) s.rounded(t.rect, 8, if (pressed) 0xDDE7F2 else 0xEBEFF4, 255);
+        if (hover or pressed) s.rounded(t.rect, 12, if (pressed) T.pressed else T.hover, 255);
         ui.icon(s, kinds[t.id - 1], t.rect.x + 32, t.rect.y + 6, 54);
         const title = titles[t.id - 1];
-        ui.label(s, title, t.rect.x + @divTrunc(t.rect.w - ui.textWidth(title, 1), 2), t.rect.y + 74, 1, 0x303238);
+        ui.label(s, title, t.rect.x + @divTrunc(t.rect.w - ui.textWidth(title, 1), 2), t.rect.y + 74, 1, T.text);
     } else if (t.id == 4) {
-        s.rounded(t.rect, 7, border, 255);
-        s.rounded(.{ .x = t.rect.x + 1, .y = t.rect.y + 1, .w = t.rect.w - 2, .h = t.rect.h - 2 }, 6, fill, 255);
+        if (pressed) ui.sunken(s, t.rect, 12, T.pressed) else ui.raised(s, t.rect, 12, if (hover) T.hover else if (T.dark) T.raised else T.card);
         ui.icon(s, .appearance, t.rect.x + 12, t.rect.y + 8, 30);
-        ui.label(s, "Appearance", t.rect.x + 54, t.rect.y + 11, 1, 0x253247);
-        ui.label(s, "Wallpaper and appearance", t.rect.x + 54, t.rect.y + 29, 1, 0x778397);
-        ui.icon(s, .chevron_right, t.rect.right() - 27, t.rect.y + 15, 18);
+        ui.label(s, "Appearance", t.rect.x + 54, t.rect.y + 11, ui.Text.strong, T.text);
+        ui.label(s, "Wallpaper and appearance", t.rect.x + 54, t.rect.y + 29, 1, T.secondary);
+        ui.iconTint(s, .chevron_right, t.rect.right() - 27, t.rect.y + 15, 18, T.secondary);
     } else {
         const kinds = [_]ui.Icon{ .windows, .trash, .about };
         const names = [_][]const u8{ "Windows", "Trash", "About" };
-        if (hover or pressed) s.rounded(t.rect, 5, if (pressed) 0xE0EAF8 else 0xEBEFF4, 255);
+        if (hover or pressed) s.rounded(t.rect, 8, if (pressed) T.pressed else T.hover, 255);
         ui.icon(s, kinds[t.id - 5], t.rect.x + 8, t.rect.y + 4, 20);
-        ui.label(s, names[t.id - 5], t.rect.x + 36, t.rect.y + 10, 1, 0x556378);
+        ui.label(s, names[t.id - 5], t.rect.x + 36, t.rect.y + 10, 1, T.text);
     }
 }
 fn paint(win: *const libpeel.Window, pointer: ui.Pointer, previous: ?ui.Pointer) void {
@@ -65,7 +64,8 @@ fn paint(win: *const libpeel.Window, pointer: ui.Pointer, previous: ?ui.Pointer)
     } else for (targets) |t| {
         const old = previous.?;
         if ((old.hover == t.id) == (pointer.hover == t.id) and (old.pressed == t.id) == (pointer.pressed == t.id)) continue;
-        const r = ui.Rect{ .x = t.rect.x, .y = t.rect.y, .w = t.rect.w, .h = t.rect.h + 2 };
+        // With the room a raised key's shadow takes.
+        const r = if (t.id == 4) ui.Rect{ .x = t.rect.x - 5, .y = t.rect.y - 4, .w = t.rect.w + 10, .h = t.rect.h + 10 } else t.rect;
         var y = r.y * win.scale;
         while (y < r.bottom() * win.scale) : (y += 1) {
             const start: usize = @intCast(y * win.stride + r.x * win.scale);
@@ -79,6 +79,7 @@ fn paint(win: *const libpeel.Window, pointer: ui.Pointer, previous: ?ui.Pointer)
 }
 export fn _start() callconv(.c) noreturn {
     const win = libpeel.createWindow("Welcome", 430, 382, 754, 112) catch pulp.exit(1);
+    _ = ui.setTheme(win.theme);
     var pointer: ui.Pointer = .{};
     prepare(&win);
     paint(&win, pointer, null);
@@ -92,6 +93,13 @@ export fn _start() callconv(.c) noreturn {
             if (m.opcode == libpeel.proto.Op.close_requested) {
                 win.destroy();
                 pulp.exit(0);
+            }
+            if (m.opcode == libpeel.proto.Op.appearance and m.len >= 4) {
+                if (ui.setTheme(@import("std").mem.readInt(u32, buf[0..4], .little))) {
+                    prepare(&win);
+                    paint(&win, pointer, null);
+                }
+                continue;
             }
             if (m.opcode != libpeel.proto.Op.input or m.len < @sizeOf(libpeel.proto.Input)) continue;
             const ev: *align(1) const libpeel.proto.Input = @ptrCast(&buf);

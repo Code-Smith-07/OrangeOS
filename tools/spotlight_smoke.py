@@ -25,7 +25,7 @@ from desktop_smoke import Guest  # noqa: E402
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 KEYS = {" ": "spc", "*": "shift-8", "+": "shift-equal", "/": "slash", "-": "minus", "(": "shift-9", ")": "shift-0"}
-ACCENT = (0x16, 0x89, 0xDB)  # Coastal Glass accent: the highlighted result
+ACCENT = (0xC4, 0x46, 0x0A)  # the accent as a fill: the highlighted result
 
 
 def boot(image):

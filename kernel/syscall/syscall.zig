@@ -161,6 +161,10 @@ pub const Nr = enum(u64) {
     /// The system's clipboard: 0 its state (change counter << 32 | length),
     /// 1 read into a buffer from an offset, 2 replace.
     clipboard = 165,
+    /// The local time zone: 0 its offset from UTC in minutes plus 1440, 1
+    /// its name into a buffer, 2 set both (offset + 1440, name; only the
+    /// host companion's agent).
+    local_zone = 167,
     readdir = 34,
     readdir_page = 38,
     port_create = 50,
@@ -283,6 +287,7 @@ pub export fn syscallDispatch(frame: *SyscallFrame) callconv(.c) u64 {
         .getsockopt => sysGetsockopt(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3), frame.arg(4)),
         .setsockopt => sysSetsockopt(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3), frame.arg(4)),
         .fs_sync => sysFsSync(frame.arg(0)),
+        .local_zone => sysLocalZone(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3)),
         .clipboard => sysClipboard(frame.arg(0), frame.arg(1), frame.arg(2), frame.arg(3)),
         .chdir => sysChdir(frame.arg(0), frame.arg(1)),
         .getcwd => sysGetcwd(frame.arg(0), frame.arg(1)),
@@ -763,6 +768,30 @@ fn sysClipboard(op: u64, ptr: u64, len: u64, offset: u64) i64 {
                 return EFAULT;
             };
             return clipboard.replace(bytes, @intCast(len));
+        },
+        else => return -22,
+    }
+}
+
+fn sysLocalZone(op: u64, ptr: u64, len: u64, offset: u64) i64 {
+    const zone = @import("../time/zone.zig");
+    const task = sched.currentTask() orelse return EIO;
+    var buffer: [zone.MAX_NAME]u8 = undefined;
+    switch (op) {
+        0 => return if (zone.offsetMinutes()) |minutes| @as(i64, minutes) + 1440 else -11,
+        1 => {
+            const name = zone.name(&buffer);
+            if (name.len == 0) return -11;
+            if (len < name.len) return -22;
+            validate.copyToUser(task.pageTable(), ptr, name, name.len) catch return EFAULT;
+            return @intCast(name.len);
+        },
+        2 => {
+            if (!hostBridge(task)) return -13;
+            if (len > buffer.len or offset > 2880) return -22;
+            const n: usize = @intCast(len);
+            validate.copyFromUser(task.pageTable(), buffer[0..n], ptr, n) catch return EFAULT;
+            return if (zone.set(@as(i64, @intCast(offset)) - 1440, buffer[0..n])) 0 else -22;
         },
         else => return -22,
     }

@@ -119,7 +119,7 @@ def main():
         print("PASS nothing goes round in circles", flush=True)
 
         # The Terminal: its window is at (70, 112); text starts below the bar.
-        terminal = next((int(m[1]) for m in re.finditer(r'peel: window (\d+) "Squeeze', g.log())), None)
+        terminal = next((int(m[1]) for m in re.finditer(r'peel: window (\d+) "Terminal', g.log())), None)
         x, y, _, _, content_x, content_y = frame_of(g, terminal)[:6]
         g.click(x + 300, y + 12)
         time.sleep(.5)

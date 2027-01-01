@@ -8,14 +8,10 @@ const W = 360;
 const H = 424;
 const SLIDER_X = 32;
 const SLIDER_W = 296;
-var palette: u32 = 0;
 const Colors = struct { canvas: u32, tile: u32, ink: u32, muted: u32, track: u32 };
 fn colors() Colors {
-    return switch (palette) {
-        2 => .{ .canvas = 0x20242D, .tile = 0x30343E, .ink = 0xF5F6FA, .muted = 0xB2B8C4, .track = 0x535864 },
-        1 => .{ .canvas = 0xF4E8E0, .tile = 0xFFF8F1, .ink = 0x392E33, .muted = 0x7C6C70, .track = 0xDDCEC7 },
-        else => .{ .canvas = 0xE0EAF3, .tile = 0xF5F9FD, .ink = 0x24313D, .muted = 0x667889, .track = 0xCEDCE8 },
-    };
+    const T = ui.Tone;
+    return .{ .canvas = T.base, .tile = if (T.dark) 0x2B2D33 else T.card, .ink = T.text, .muted = T.secondary, .track = if (T.dark) 0x3A3D44 else 0xDADCE1 };
 }
 fn sliderRect(index: usize) ui.Rect {
     return .{ .x = 12, .y = 154 + @as(i32, @intCast(index)) * 100, .w = 336, .h = 90 };
@@ -53,8 +49,7 @@ fn reading(row: model.Row, buf: []u8) []const u8 {
     };
 }
 fn card(s: *ui.Surface, rect: ui.Rect) void {
-    s.rounded(.{ .x = rect.x, .y = rect.y + 2, .w = rect.w, .h = rect.h }, 12, 0x000000, 12);
-    s.rounded(rect, 12, colors().tile, 255);
+    ui.raised(s, rect, 14, colors().tile);
 }
 fn paint(win: *const libpeel.Window, state: model.Model, region: ui.Rect) void {
     var s = ui.surface(win);
@@ -65,9 +60,13 @@ fn paint(win: *const libpeel.Window, state: model.Model, region: ui.Rect) void {
     card(&s, .{ .x = 12, .y = 12, .w = 204, .h = 130 });
     for ([_][]const u8{ "Wi-Fi", "Bluetooth" }, [_]ui.Icon{ .wifi, .bluetooth }, 0..) |title, icon, i| {
         const y: i32 = 25 + @as(i32, @intCast(i)) * 56;
-        s.circle(42, y + 16, 17, if (state.rows[i].reading == .on) 0x0787F9 else c.track);
-        ui.iconTint(&s, icon, 32, y + 6, 20, 0xFFFFFF);
-        ui.label(&s, title, 70, y + 2, 1, c.ink);
+        const lens = ui.Rect{ .x = 25, .y = y - 1, .w = 34, .h = 34 };
+        const on = state.rows[i].reading == .on;
+        s.rounded(lens, 17, if (on) ui.Tone.accent_fill else c.track, 255);
+        s.edge(lens, 17, 0, 1, 0x000000, 24, 60);
+        if (on) s.edge(lens, 17, 1, 1, 0xFFFFFF, 110, 0);
+        ui.iconTint(&s, icon, 32, y + 6, 20, if (on) 0xFFFFFF else ui.Tone.symbol);
+        ui.label(&s, title, 70, y + 2, ui.Text.strong, c.ink);
         var buf: [48]u8 = undefined;
         s.setClip(ui.Rect.intersect(region, .{ .x = 70, .y = y + 20, .w = 136, .h = 18 }));
         const row = state.rows[i];
@@ -81,26 +80,26 @@ fn paint(win: *const libpeel.Window, state: model.Model, region: ui.Rect) void {
     card(&s, .{ .x = 226, .y = 12, .w = 122, .h = 130 });
     ui.battery(&s, 242, 27, 34, if (state.rows[4].reading == .percent) state.rows[4].reading.percent else null, state.rows[4].power == true, c.ink);
     var battery_buf: [48]u8 = undefined;
-    ui.label(&s, "Battery", 242, 72, 1, c.ink);
+    ui.label(&s, "Battery", 242, 72, ui.Text.strong, c.ink);
     s.setClip(ui.Rect.intersect(region, .{ .x = 240, .y = 93, .w = 102, .h = 18 }));
     ui.label(&s, reading(state.rows[4], &battery_buf), 242, 95, 1, c.muted);
     s.setClip(region);
-    ui.label(&s, if (state.rows[4].power == true) "Power connected" else if (state.rows[4].power == false) "On battery" else "Mac power", 236, 120, 1, c.muted);
+    ui.label(&s, if (state.rows[4].power == true) "Power connected" else if (state.rows[4].power == false) "On battery" else "Mac power", 242, 120, 1, c.muted);
     var text: [64]u8 = undefined;
     for (0..2) |i| {
         const r = sliderRect(i);
         const row = state.rows[2 + i];
         card(&s, r);
-        ui.label(&s, if (i == 0) "Display" else "Sound", 26, r.y + 14, 1, c.ink);
+        ui.label(&s, if (i == 0) "Display" else "Sound", 26, r.y + 14, ui.Text.strong, c.ink);
         if (row.reading == .percent) {
             ui.label(&s, if (row.muted == true) "Muted" else reading(row, &text), 290, r.y + 14, 1, c.muted);
             const enabled = row.control and state.connection == .fresh;
             const value = previews[i] orelse row.reading.percent;
-            s.rounded(.{ .x = 24, .y = r.y + 36, .w = 312, .h = 26 }, 13, c.track, 255);
+            ui.sunken(&s, .{ .x = 24, .y = r.y + 36, .w = 312, .h = 26 }, 13, c.track);
             const thumb = SLIDER_X + @divTrunc(SLIDER_W * @as(i32, value), 100);
-            s.rounded(.{ .x = 24, .y = r.y + 36, .w = thumb - 12, .h = 26 }, 13, if (enabled) 0xF7F9FC else 0x98A4B2, 255);
-            s.circle(thumb, r.y + 49, 12, if (enabled) 0xFFFFFF else 0xC4CDD7);
-            ui.iconTint(&s, if (i == 0) .sun else .speaker, 31, r.y + 41, 16, 0x647183);
+            s.rounded(.{ .x = 24, .y = r.y + 36, .w = thumb - 12, .h = 26 }, 13, if (enabled) ui.Tone.accent_fill else ui.Tone.disabled, 255);
+            ui.knob(&s, thumb, r.y + 48, 12, enabled);
+            ui.iconTint(&s, if (i == 0) .sun else .speaker, 31, r.y + 41, 16, 0xFFFFFF);
             s.setClip(ui.Rect.intersect(region, .{ .x = 26, .y = r.y + 69, .w = 308, .h = 18 }));
             ui.label(&s, if (previews[i] != null) "Release to apply" else if (messages[i].len != 0) messages[i] else if (enabled) (if (i == 0) "Built-in display / minimum 5%" else "Mac sound output") else "Allow control in Mac companion menu", 26, r.y + 71, 1, c.muted);
             s.setClip(region);
@@ -147,7 +146,7 @@ export fn _start() callconv(.c) noreturn {
             const event = pulp.portRecvMsg(win.reply, &events, false) catch break;
             if (event.len == 0) break;
             if (event.opcode == libpeel.proto.Op.appearance and event.len == 4) {
-                palette = @as(*align(1) const u32, @ptrCast(&events)).*;
+                _ = ui.setTheme(std.mem.readInt(u32, events[0..4], .little));
                 paint(&win, state, full);
                 continue;
             }
